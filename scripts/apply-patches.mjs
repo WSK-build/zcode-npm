@@ -34,11 +34,11 @@ const applied = [];
 for (const name of entries) {
   const patchPath = join(patchesDir, name);
   console.log(`[patches] check ${name}`);
-  run("git", ["apply", "--check", "--whitespace=nowarn", patchPath], { cwd: sourceRoot, env: applyEnv });
+  run("git", ["apply", "--check", "--ignore-whitespace", "--whitespace=nowarn", patchPath], { cwd: sourceRoot, env: applyEnv });
   console.log(`[patches] apply ${name}`);
-  run("git", ["apply", "--whitespace=nowarn", patchPath], { cwd: sourceRoot, env: applyEnv });
+  run("git", ["apply", "--ignore-whitespace", "--whitespace=nowarn", patchPath], { cwd: sourceRoot, env: applyEnv });
   // 反向校验：确保补丁真实写入文件，而不是被静默跳过。
-  run("git", ["apply", "--reverse", "--check", "--whitespace=nowarn", patchPath], {
+  run("git", ["apply", "--reverse", "--check", "--ignore-whitespace", "--whitespace=nowarn", patchPath], {
     cwd: sourceRoot,
     env: applyEnv,
   });
