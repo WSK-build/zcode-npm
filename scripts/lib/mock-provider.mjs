@@ -154,7 +154,7 @@ export function mockProviderConfig(baseUrl) {
                 contextWindow: 128000,
                 inputFormat: { supportsText: true },
                 outputFormat: { supportsText: true },
-                supportsToolCall: false,
+                supportsToolCall: true,
                 supportsJsonSchemaOutput: false,
                 supportsNativeWebSearch: false,
                 supportsMidConversationSystem: false,
