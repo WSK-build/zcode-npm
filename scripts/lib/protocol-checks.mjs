@@ -150,9 +150,10 @@ export async function runProtocolChecks({
             modelSelection: {
               providerId: "verify-mock",
               modelId: "verify-model",
+              options: { reasoningLevel: "disabled" },
             },
           },
-          config: { provider: "verify-mock", model: "verify-model" },
+          config: { provider: "verify-mock", model: "verify-model", thought: "disabled" },
         },
       };
       const ack = await call(

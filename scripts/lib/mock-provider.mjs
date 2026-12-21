@@ -159,12 +159,20 @@ export function mockProviderConfig(baseUrl) {
                 supportsNativeWebSearch: false,
                 supportsMidConversationSystem: false,
               },
+              optionSpecs: {
+                reasoningLevel: { values: ["disabled"], map: "{}" },
+                maxOutputTokens: { max: 4096, map: '{"max_tokens": maxOutputTokens}' },
+              },
             },
           },
         ],
         manualProviderModelRules: [],
       },
-      defaultModelSelection: { providerId: MOCK_PROVIDER_ID, modelId: MOCK_MODEL_ID },
+      defaultModelSelection: {
+        providerId: MOCK_PROVIDER_ID,
+        modelId: MOCK_MODEL_ID,
+        options: { reasoningLevel: "disabled" },
+      },
     },
   };
 }

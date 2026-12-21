@@ -209,7 +209,7 @@ export async function prepareIsolatedEnvironment() {
     workspace,
     credentialSecretFile,
     env,
-    cleanup: () => rm(scratch, { recursive: true, force: true }),
+    cleanup: () => rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
   };
 }
 
