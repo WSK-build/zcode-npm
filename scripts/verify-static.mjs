@@ -11,7 +11,7 @@ import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { loadConfig, parseArgs, readJson, requireArgs } from "./lib/common.mjs";
+import { loadConfig, parseArgs, readJson, requireArgs, tarExecutable } from "./lib/common.mjs";
 import { extractPackage } from "./lib/runtime-checks.mjs";
 
 const REQUIRED_ROOT_MODULES = [
@@ -92,7 +92,7 @@ const work = await mkdtemp(join(tmpdir(), "zcode-static-"));
 
 try {
   // 压缩包路径安全与顶层结构
-  const listing = spawnSync("tar", ["-tzf", tgz], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const listing = spawnSync(tarExecutable(), ["-tzf", tgz], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   assert(listing.status === 0, "tgz 可被 tar 列出", errors);
   const entries = (listing.stdout || "").split(/\r?\n/).filter(Boolean);
   assert(entries.length > 5000, `tgz 条目数量充足（${entries.length}）`, errors);

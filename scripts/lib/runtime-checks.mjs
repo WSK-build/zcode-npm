@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { tarExecutable } from "./common.mjs";
 import { startMockProvider, writeMockProviderConfig } from "./mock-provider.mjs";
 import { runProtocolChecks } from "./protocol-checks.mjs";
 
@@ -43,7 +44,7 @@ export function runChecked(command, args, options = {}) {
 
 export async function extractPackage(tgz, destination) {
   await mkdir(destination, { recursive: true });
-  const result = spawnSync("tar", ["-xzf", tgz, "-C", destination], { stdio: "inherit" });
+  const result = spawnSync(tarExecutable(), ["-xzf", tgz, "-C", destination], { stdio: "inherit" });
   if (result.error) throw new Error(`解压失败：${result.error.message}`);
   if (result.status !== 0) throw new Error(`解压失败：${tgz}`);
   const root = join(destination, "package");

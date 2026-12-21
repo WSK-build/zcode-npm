@@ -16,7 +16,7 @@ import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
-import { formatMb, isTrue, loadConfig, parseArgs, readJson, repoRoot, sha256File } from "./lib/common.mjs";
+import { formatMb, isTrue, loadConfig, parseArgs, readJson, repoRoot, sha256File, tarExecutable } from "./lib/common.mjs";
 
 function run(command, args, options = {}) {
   console.log(`\n$ ${command} ${args.join(" ")}`);
@@ -125,7 +125,7 @@ await mkdir(packageDir, { recursive: true });
 
 let npmTarball;
 try {
-  run("tar", ["-xzf", patchedTarball, "-C", packageDir, "--strip-components=1"]);
+  run(tarExecutable(), ["-xzf", patchedTarball, "-C", packageDir, "--strip-components=1"]);
 
   await cp(resolve(repoRoot, "README.md"), join(packageDir, "README.md"));
   await cp(resolve(repoRoot, "README.en.md"), join(packageDir, "README.en.md"));
@@ -174,7 +174,7 @@ try {
   );
 
   npmTarball = join(out, `${packageName}-${version}.tgz`);
-  run("tar", ["-czf", npmTarball, "-C", packageStage, "package"]);
+  run(tarExecutable(), ["-czf", npmTarball, "-C", packageStage, "package"]);
 } finally {
   await rm(packageStage, { recursive: true, force: true });
 }

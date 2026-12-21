@@ -1,10 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+// Windows 上 Git Bash 的 GNU tar 会把 "C:\\..." 当远程主机；优先使用系统自带 bsdtar。
+export function tarExecutable() {
+  if (process.platform === "win32") {
+    return join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  }
+  return "tar";
+}
 
 export function parseArgs(argv, defaults = {}) {
   const options = { ...defaults };

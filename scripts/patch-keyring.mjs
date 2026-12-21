@@ -14,7 +14,7 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { parseArgs, requireArgs } from "./lib/common.mjs";
+import { parseArgs, requireArgs, tarExecutable } from "./lib/common.mjs";
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, stdio: "inherit" });
@@ -42,7 +42,7 @@ requireArgs(options, ["tarball", "out", "upstream"]);
 
 const work = await mkdtemp(join(tmpdir(), "zcode-keyring-"));
 try {
-  run("tar", ["-xzf", resolve(options.tarball), "-C", work]);
+  run(tarExecutable(), ["-xzf", resolve(options.tarball), "-C", work]);
   const extracted = await readdir(work, { withFileTypes: true });
   const directories = extracted.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   if (directories.length !== 1 || directories[0] !== "zcode") {
@@ -91,7 +91,7 @@ try {
 
   const out = resolve(options.out);
   await mkdir(dirname(out), { recursive: true });
-  run("tar", ["-czf", out, "-C", work, "zcode"]);
+  run(tarExecutable(), ["-czf", out, "-C", work, "zcode"]);
   const sha256 = await sha256File(out);
   console.log(`[keyring] 已补入 ${EXPECTED_PLATFORM_PACKAGES.length} 个平台绑定（root + agent）`);
   console.log(`[keyring] 输出：${out}（${((await stat(out)).size / 1048576).toFixed(1)} MB）`);

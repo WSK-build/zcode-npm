@@ -13,7 +13,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { loadConfig, parseArgs, repoRoot, requireArgs, sha256File } from "./lib/common.mjs";
+import { loadConfig, parseArgs, repoRoot, requireArgs, sha256File, tarExecutable } from "./lib/common.mjs";
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, stdio: "inherit" });
@@ -60,7 +60,7 @@ try {
   // 源码快照直接沿用上游归档内容，不做任何改写。
   await mkdir(out, { recursive: true });
   await copyFile(archive, snapshot);
-  run("tar", ["-xzf", archive, "-C", sourceRoot, "--strip-components=1"], work);
+  run(tarExecutable(), ["-xzf", archive, "-C", sourceRoot, "--strip-components=1"], work);
 } finally {
   await rm(work, { recursive: true, force: true });
 }
