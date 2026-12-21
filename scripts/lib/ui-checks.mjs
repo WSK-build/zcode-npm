@@ -6,8 +6,9 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { MOCK_REPLY } from "./mock-provider.mjs";
 import { connectRpc } from "./rpc-ws-client.mjs";
@@ -118,6 +119,8 @@ export async function runUiChecks({
   const pageErrors = [];
   let page;
   try {
+    const directoryMarker = `verify-folder-${Date.now()}`;
+    await mkdir(join(workspacePath, directoryMarker), { recursive: true });
     const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1360, height: 900 } });
     page = await context.newPage();
     page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -156,12 +159,13 @@ export async function runUiChecks({
     await pathInput.waitFor({ timeout: 15000 });
     await pathInput.fill(workspacePath);
     await page.getByRole("button", { name: "跳转", exact: true }).click();
-    await page.waitForTimeout(1200);
+    // 以 workspace 内的独占目录名为锚，确认 UI 真正完成目录跳转后再选择当前路径。
+    await dialog.getByText(directoryMarker, { exact: true }).waitFor({ timeout: 15000 });
     const dialogText = await dialog.innerText();
     for (const bad of ["无法获取系统信息", "project.host-offline", "host-offline"]) {
       assert.ok(!dialogText.includes(bad), `目录浏览失败：${dialogText.slice(0, 500)}`);
     }
-    await dialog.getByRole("button", { name: "选择文件夹", exact: true }).last().click();
+    await dialog.getByTestId("directory-browser-confirm").click();
     const nameInput = page.getByRole("textbox", { name: "项目名称" });
     await nameInput.waitFor({ timeout: 15000 });
     const projectName = `verify-ui-project-${Date.now()}`;
@@ -189,23 +193,37 @@ export async function runUiChecks({
     const projectId = await projectNode.getAttribute("data-project-id");
     assert.ok(projectId, `项目节点缺少 projectId：${projectName}`);
 
-    // 2) 项目内发送消息（项目创建成功后草稿自动绑定项目）
-    const promptInside = `VERIFY_UI_INSIDE_${Date.now()}`;
-    const repliesBeforeInside = await replyCount();
-    const composerInside = await composerLocator();
-    await composerInside.fill(promptInside);
-    await composerInside.press("Enter");
-    await waitMockRequest(mockProvider, promptInside, "UI 项目内消息");
-    await waitForReplyCount(repliesBeforeInside + 1, "UI 项目内回复");
     const rpc = await connectRpc(`${baseUrl.replace(/^http/, "ws")}/ws`);
     try {
+      const createdTree = await rpc.call("project", "readTree", { includeDeleted: false }, 30000);
+      const createdProject = (createdTree.projects ?? []).find((project) => project.id === projectId);
+      assert.ok(createdProject, `项目树缺少新建项目：projectId=${projectId}`);
+      assert.ok(
+        createdProject.roots.some((root) => resolve(root.rootPath) === resolve(workspacePath)),
+        `新建项目根目录错误：期望 ${workspacePath}，实际 ${JSON.stringify(createdProject.roots)}`,
+      );
+      const expectedTaskPath =
+        createdProject.roots.find((root) => root.isPrimary)?.rootPath ??
+        createdProject.roots[0]?.rootPath;
+
+      // 2) 项目内发送消息（项目创建成功后草稿自动绑定项目）
+      const promptInside = `VERIFY_UI_INSIDE_${Date.now()}`;
+      const repliesBeforeInside = await replyCount();
+      const composerInside = await composerLocator();
+      await composerInside.fill(promptInside);
+      await composerInside.press("Enter");
+      await waitMockRequest(mockProvider, promptInside, "UI 项目内消息");
+      await waitForReplyCount(repliesBeforeInside + 1, "UI 项目内回复");
       const tree = await rpc.call("project", "readTree", { includeDeleted: false }, 30000);
       const boundTask = (tree.tasks ?? []).find(
-        (task) => task.projectId === projectId && task.workspacePath === workspacePath,
+        (task) =>
+          task.projectId === projectId &&
+          expectedTaskPath &&
+          resolve(task.workspacePath) === resolve(expectedTaskPath),
       );
       assert.ok(
         boundTask,
-        `项目内消息未创建归属该项目的任务：projectId=${projectId} workspacePath=${workspacePath} tasks=${JSON.stringify(
+        `项目内消息未创建归属该项目的任务：projectId=${projectId} expectedTaskPath=${expectedTaskPath} tasks=${JSON.stringify(
           (tree.tasks ?? []).slice(-5),
         )}`,
       );
