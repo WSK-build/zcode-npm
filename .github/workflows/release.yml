@@ -35,6 +35,11 @@ concurrency:
   group: release-preview
   cancel-in-progress: false
 
+defaults:
+  run:
+    # Windows runner 默认 PowerShell；统一用 Git Bash 以保持 `set -euo pipefail` 等脚本语义一致。
+    shell: bash
+
 env:
   NODE_VERSION: "24.14.0"
   PNPM_VERSION: "10.33.2"
