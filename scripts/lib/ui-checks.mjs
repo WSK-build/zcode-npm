@@ -157,6 +157,13 @@ export async function runUiChecks({
     await dialog.getByRole("button", { name: /选择文件夹/ }).click();
     const pathInput = page.getByRole("textbox", { name: "输入路径" });
     await pathInput.waitFor({ timeout: 15000 });
+    // 初始目录(home)加载完成会回填输入框；必须等它落地再输入，避免模拟用户输入被异步初始化覆盖。
+    const initialPathDeadline = Date.now() + 15000;
+    while (Date.now() < initialPathDeadline) {
+      if ((await pathInput.inputValue()).trim()) break;
+      await page.waitForTimeout(100);
+    }
+    assert.ok((await pathInput.inputValue()).trim(), "目录浏览器初始路径未加载完成");
     await pathInput.fill(workspacePath);
     await page.getByRole("button", { name: "跳转", exact: true }).click();
     // 以 workspace 内的独占目录名为锚，确认 UI 真正完成目录跳转后再选择当前路径。
@@ -193,6 +200,7 @@ export async function runUiChecks({
     const projectId = await projectNode.getAttribute("data-project-id");
     assert.ok(projectId, `项目节点缺少 projectId：${projectName}`);
 
+    let expectedTaskPath;
     const rpc = await connectRpc(`${baseUrl.replace(/^http/, "ws")}/ws`);
     try {
       const createdTree = await rpc.call("project", "readTree", { includeDeleted: false }, 30000);
@@ -202,7 +210,7 @@ export async function runUiChecks({
         createdProject.roots.some((root) => resolve(root.rootPath) === resolve(workspacePath)),
         `新建项目根目录错误：期望 ${workspacePath}，实际 ${JSON.stringify(createdProject.roots)}`,
       );
-      const expectedTaskPath =
+      expectedTaskPath =
         createdProject.roots.find((root) => root.isPrimary)?.rootPath ??
         createdProject.roots[0]?.rootPath;
 
@@ -242,7 +250,14 @@ export async function runUiChecks({
     const outsideProjectItem = page.getByTestId("composer-work-outside-project");
     await outsideProjectItem.waitFor({ timeout: 15000 });
     await outsideProjectItem.click();
-    await page.waitForTimeout(800);
+    await page.waitForFunction(
+      (name) => {
+        const trigger = document.querySelector('[data-testid="composer-workspace-trigger"]');
+        return Boolean(trigger) && !trigger.textContent?.includes(name);
+      },
+      projectName,
+      { timeout: 30000 },
+    );
     const promptOutside = `VERIFY_UI_OUTSIDE_${Date.now()}`;
     const repliesBeforeOutside = await replyCount();
     const composerOutside = await composerLocator();
@@ -250,6 +265,32 @@ export async function runUiChecks({
     await composerOutside.press("Enter");
     await waitMockRequest(mockProvider, promptOutside, "UI 无项目消息");
     await waitForReplyCount(repliesBeforeOutside + 1, "UI 无项目回复");
+    const rpcOutside = await connectRpc(`${baseUrl.replace(/^http/, "ws")}/ws`);
+    try {
+      const deadline = Date.now() + 15000;
+      let outsideTask;
+      let lastTasks = [];
+      while (Date.now() < deadline) {
+        const tree = await rpcOutside.call("project", "readTree", { includeDeleted: false }, 30000);
+        lastTasks = tree.tasks ?? [];
+        outsideTask = lastTasks.find(
+          (task) =>
+            (task.title === promptOutside || task.title?.includes(promptOutside)) &&
+            task.workspacePath !== expectedTaskPath,
+        );
+        if (outsideTask) break;
+        await page.waitForTimeout(300);
+      }
+      assert.ok(
+        outsideTask,
+        `“不在项目中工作”消息未创建独立任务：prompt=${promptOutside} tasks=${JSON.stringify(
+          lastTasks.slice(-5),
+        )}`,
+      );
+      assert.ok(!outsideTask.projectId, `“不在项目中工作”任务仍绑定项目：${JSON.stringify(outsideTask)}`);
+    } finally {
+      rpcOutside.close();
+    }
     assertNoFatalLogs(getLogs);
 
     assert.deepEqual(pageErrors, [], `页面脚本错误：${pageErrors.join("; ")}`);
