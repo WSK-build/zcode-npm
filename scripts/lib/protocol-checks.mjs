@@ -102,14 +102,37 @@ export async function runProtocolChecks({
       "project.readTree 未包含刚创建的项目",
     );
 
-    const waitForMockRequest = async (marker, label) => {
+    const waitForMockRequest = async (marker, label, sessionId) => {
       const deadline = Date.now() + timeoutMs;
+      let lastRows = "";
+      let polls = 0;
       while (Date.now() < deadline) {
         assertNoFatalLogs(getLogs);
         if (mockProvider.requests.some((request) => request.body.includes(marker))) return;
+        if (sessionId && polls % 4 === 0) {
+          try {
+            const rows = await call(
+              "zcode-agent",
+              "conversationRowsRangeV4",
+              {
+                workspacePath: effectiveWorkspacePath,
+                workspaceIdentity: effectiveWorkspaceIdentity,
+                sessionId,
+                limit: 50,
+              },
+              10000,
+            );
+            lastRows = JSON.stringify(rows).slice(0, 3000);
+          } catch (error) {
+            lastRows = `rowsRange error: ${error instanceof Error ? error.message : String(error)}`;
+          }
+        }
+        polls += 1;
         await sleep(500);
       }
-      throw new Error(`${label} 超时：mock provider 未收到包含 ${marker} 的请求`);
+      throw new Error(
+        `${label} 超时：mock provider 未收到包含 ${marker} 的请求；最近会话行：${lastRows || "无"}`,
+      );
     };
 
     const createSession = async ({ projectId, prompt }) => {
@@ -152,13 +175,13 @@ export async function runProtocolChecks({
     // 3) “不在项目中工作”模式：createSession + 首条输入
     const promptOutside = `VERIFY_OUTSIDE_PROJECT_${Date.now()}`;
     const sessionOutside = await createSession({ projectId: null, prompt: promptOutside });
-    await waitForMockRequest(promptOutside, "无项目会话");
+    await waitForMockRequest(promptOutside, "无项目会话", sessionOutside);
     assertNoFatalLogs(getLogs);
 
     // 4) 项目内会话
     const promptInside = `VERIFY_IN_PROJECT_${Date.now()}`;
     const sessionInside = await createSession({ projectId: project.id, prompt: promptInside });
-    await waitForMockRequest(promptInside, "项目会话");
+    await waitForMockRequest(promptInside, "项目会话", sessionInside);
     assertNoFatalLogs(getLogs);
 
     let replySeen = false;

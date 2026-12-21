@@ -150,7 +150,9 @@ async function terminateChild(child) {
 export async function prepareIsolatedEnvironment() {
   const scratch = await mkdtemp(join(tmpdir(), "zcode-verify-"));
   const home = join(scratch, "home");
-  const dataBaseDir = join(scratch, "data");
+  // 上游文档建议隔离运行时同时把 HOME/USERPROFILE/ZCODE_DATA_BASE_DIR 指向同一临时目录，
+  // 避免不同模块分别按 HOME 与数据基目录解析导致配置分叉。
+  const dataBaseDir = home;
   const workspace = join(scratch, "workspace");
   const appData = join(scratch, "appdata");
   const localAppData = join(scratch, "localappdata");
@@ -162,7 +164,6 @@ export async function prepareIsolatedEnvironment() {
   const credentialSecretFile = join(scratch, "credential-secret");
   for (const dir of [
     home,
-    dataBaseDir,
     workspace,
     appData,
     localAppData,
