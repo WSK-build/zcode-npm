@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -320,6 +320,19 @@ async function runWindowsTuiCheck(root, { env, workspace }) {
   return { skipped: false, outputLength: plain.length };
 }
 
+async function readAgentLogTail(home) {
+  const logDir = join(home, ".zcode", "cli", "log");
+  try {
+    const entries = (await readdir(logDir)).filter((name) => name.endsWith(".jsonl")).sort();
+    if (entries.length === 0) return "(no agent log files)";
+    const latest = entries[entries.length - 1];
+    const text = await readFile(join(logDir, latest), "utf8");
+    return `--- agent log ${latest} tail ---\n${text.slice(-6000)}`;
+  } catch (error) {
+    return `(agent log unavailable: ${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
 export async function runRuntimeSuite(root, { version, upstreamVersion, skipUi = false } = {}) {
   const bin = join(root, "bin", "zcode.mjs");
   await stat(bin);
@@ -368,9 +381,10 @@ export async function runRuntimeSuite(root, { version, upstreamVersion, skipUi =
         workspacePath: isolation.workspace,
         mockProvider,
         getLogs: server.getLogs,
-      }).catch((error) => {
+      }).catch(async (error) => {
+        const agentLog = await readAgentLogTail(isolation.home);
         throw new Error(
-          `${error instanceof Error ? error.message : String(error)}\n--- server logs ---\n${server.getLogs()}`,
+          `${error instanceof Error ? error.message : String(error)}\n--- server logs ---\n${server.getLogs()}\n${agentLog}`,
           { cause: error },
         );
       });

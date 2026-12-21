@@ -394,7 +394,7 @@ jobs:
   cleanup_artifacts:
     name: cleanup-artifacts
     needs: [plan, prepare_runtime_host, build, verify_runtime, verify_install, publish_release]
-    if: always() && needs.plan.outputs.should_build == 'true' && (needs.prepare_runtime_host.result == 'success' || needs.build.result == 'success')
+    if: false && needs.plan.outputs.should_build == 'true' && (needs.prepare_runtime_host.result == 'success' || needs.build.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
       actions: write
