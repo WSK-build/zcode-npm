@@ -1,5 +1,5 @@
 diff --git a/scripts/build-windows-runtime-host.mjs b/scripts/build-windows-runtime-host.mjs
-index d01b0fa..4e98721 100644
+index d01b0fa..2ae1e82 100644
 --- a/scripts/build-windows-runtime-host.mjs
 +++ b/scripts/build-windows-runtime-host.mjs
 @@ -1,4 +1,5 @@
@@ -14,7 +14,7 @@ index d01b0fa..4e98721 100644
  
 +function resolveVisualStudioGenerator() {
 +  if (process.env.ZCODE_WINDOWS_CMAKE_GENERATOR) return process.env.ZCODE_WINDOWS_CMAKE_GENERATOR;
-+  for (const programFiles of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]) {
++  for (const programFiles of [process.env.ProgramFiles || "C:/Program Files", process.env["ProgramFiles(x86)"] || "C:/Program Files (x86)"]) {
 +    if (!programFiles) continue;
 +    const vsRoot = join(programFiles, "Microsoft Visual Studio");
 +    if (existsSync(join(vsRoot, "18"))) return "Visual Studio 18 2026";
