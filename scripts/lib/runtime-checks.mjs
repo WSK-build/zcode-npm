@@ -367,10 +367,15 @@ export async function runRuntimeSuite(root, { version, upstreamVersion, skipUi =
         workspacePath: isolation.workspace,
         mockProvider,
         getLogs: server.getLogs,
+      }).catch((error) => {
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}\n--- server logs ---\n${server.getLogs()}`,
+          { cause: error },
+        );
       });
       if (!protocol.replySeen) {
         throw new Error(
-          `协议测试未在会话行中看到 mock 模型回复：${protocol.rowsDebug ?? "无详情"}`,
+          `协议测试未在会话行中看到 mock 模型回复：${protocol.rowsDebug ?? "无详情"}\n--- server logs ---\n${server.getLogs()}`,
         );
       }
 
@@ -384,6 +389,11 @@ export async function runRuntimeSuite(root, { version, upstreamVersion, skipUi =
           workspaceIdentity: protocol.workspaceIdentity,
           mockProvider,
           getLogs: server.getLogs,
+        }).catch((error) => {
+          throw new Error(
+            `UI 测试失败：${error instanceof Error ? error.message : String(error)}\n--- server logs ---\n${server.getLogs()}`,
+            { cause: error },
+          );
         });
       }
 

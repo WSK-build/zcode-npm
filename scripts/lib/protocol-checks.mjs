@@ -55,11 +55,20 @@ export async function runProtocolChecks({
 
   const wsUrl = `${baseUrl.replace(/^http/, "ws")}/ws`;
   const rpc = await connectRpc(wsUrl);
+  const call = async (channel, command, arg, timeout) => {
+    try {
+      return await rpc.call(channel, command, arg, timeout);
+    } catch (error) {
+      throw new Error(`RPC ${channel}.${command} 失败：${error instanceof Error ? error.message : String(error)}`, {
+        cause: error,
+      });
+    }
+  };
   try {
     // V4 连接必须先完成 hello → clientHello 握手，否则所有会话命令都会被 assertReady 拒绝。
-    const hello = await rpc.call("zcode-agent", "helloConversationV4", undefined, 30000);
+    const hello = await call("zcode-agent", "helloConversationV4", undefined, 30000);
     assert.equal(hello?.kind, "hello", `helloConversationV4 返回异常：${JSON.stringify(hello)}`);
-    await rpc.call(
+    await call(
       "zcode-agent",
       "initializeConversationV4",
       {
@@ -72,7 +81,7 @@ export async function runProtocolChecks({
       30000,
     );
     // 1) 目录浏览（Web 客户端默认 hostId=local；服务端应映射到 standalone owner）
-    const directory = await rpc.call("project", "readDirectory", {
+    const directory = await call("project", "readDirectory", {
       hostId: "local",
       path: effectiveWorkspacePath,
     });
@@ -81,13 +90,13 @@ export async function runProtocolChecks({
 
     // 2) 创建项目并确认可读回
     const projectName = `verify-project-${Date.now()}`;
-    const project = await rpc.call("project", "saveProject", {
+    const project = await call("project", "saveProject", {
       hostId: "local",
       name: projectName,
       roots: [effectiveWorkspacePath],
     });
     assert.ok(project?.id, "project.saveProject 未返回项目 id");
-    const tree = await rpc.call("project", "readTree", { includeDeleted: false });
+    const tree = await call("project", "readTree", { includeDeleted: false });
     assert.ok(
       tree.projects?.some((item) => item.id === project.id),
       "project.readTree 未包含刚创建的项目",
@@ -123,7 +132,7 @@ export async function runProtocolChecks({
           config: { provider: "verify-mock", model: "verify-model" },
         },
       };
-      const ack = await rpc.call(
+      const ack = await call(
         "zcode-agent",
         "sendConversationCommandV4",
         {
@@ -158,7 +167,7 @@ export async function runProtocolChecks({
     while (Date.now() < rowsDeadline) {
       assertNoFatalLogs(getLogs);
       try {
-        const rows = await rpc.call(
+        const rows = await call(
           "zcode-agent",
           "conversationRowsRangeV4",
           {
