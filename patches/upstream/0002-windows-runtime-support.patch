@@ -1,0 +1,137 @@
+diff --git a/packages/services/src/windows-runtime-host/index.ts b/packages/services/src/windows-runtime-host/index.ts
+index d96810d..3896cb6 100644
+--- a/packages/services/src/windows-runtime-host/index.ts
++++ b/packages/services/src/windows-runtime-host/index.ts
+@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
+ import { access } from "node:fs/promises";
+ import { createServer, type Socket } from "node:net";
+ import { join } from "node:path";
++import { fileURLToPath } from "node:url";
+ import { createServiceLogger } from "#src/logger/serviceLogger.js";
+ import type {
+   WindowsRuntimeHost,
+@@ -26,6 +27,12 @@ async function resolveHelper(): Promise<string> {
+     ? [process.env.ZCODE_RUNTIME_HOST_PATH]
+     : [
+         ...(resources ? [join(resources, "tools/runtime-host/zcode-runtime-host.exe")] : []),
++        fileURLToPath(
++          new URL(
++            `../tools/runtime-host/win32-${process.arch}/zcode-runtime-host.exe`,
++            import.meta.url,
++          ),
++        ),
+         ...(process.env.ZCODE_SERVER_RUNTIME_ROOT
+           ? [
+               join(
+diff --git a/scripts/build-zcode.mjs b/scripts/build-zcode.mjs
+index b138444..e108a0a 100644
+--- a/scripts/build-zcode.mjs
++++ b/scripts/build-zcode.mjs
+@@ -154,6 +154,25 @@ async function buildOutputs(skipBuild) {
+   run("pnpm", ["--filter", "@zcode/web", "build"]);
+ }
+ 
++async function stageWindowsRuntimeHost(packageRoot) {
++  for (const arch of ["x64", "arm64"]) {
++    const source = resolve(
++      root,
++      "packages/desktop/bundled-tools",
++      `win32-${arch}`,
++      "runtime-host",
++      "zcode-runtime-host.exe",
++    );
++    const sourceStat = await stat(source).catch(() => null);
++    if (!sourceStat?.isFile()) continue;
++    const targetDirectory = resolve(packageRoot, "tools", "runtime-host", `win32-${arch}`);
++    await mkdir(targetDirectory, { recursive: true });
++    const target = resolve(targetDirectory, "zcode-runtime-host.exe");
++    await cp(source, target);
++    await chmod(target, 0o755);
++  }
++}
++
+ async function stageZCodePackage({ packageRoot, version }) {
+   const webDist = resolve(root, "packages", "web", "dist");
+   const serverDist = resolve(root, "packages", "server", "dist");
+@@ -195,6 +214,7 @@ async function stageZCodePackage({ packageRoot, version }) {
+   await stageTuiRuntime(packageRoot);
+   await copyRuntimeNodeModules(packageRoot);
+   await patchNodePtyPrebuilds(packageRoot);
++  await stageWindowsRuntimeHost(packageRoot);
+ 
+   await mkdir(resolve(packageRoot, "bin"), {
+     recursive: true,
+diff --git a/scripts/zcode-distribution/runner.mjs b/scripts/zcode-distribution/runner.mjs
+index 07edbd7..8d8fc2b 100644
+--- a/scripts/zcode-distribution/runner.mjs
++++ b/scripts/zcode-distribution/runner.mjs
+@@ -1,5 +1,5 @@
+ #!/usr/bin/env node
+-import { spawn } from "node:child_process";
++import { spawn, spawnSync } from "node:child_process";
+ import { randomBytes } from "node:crypto";
+ import { access, readFile } from "node:fs/promises";
+ import { createServer } from "node:net";
+@@ -13,6 +13,35 @@ const serverEntry = join(root, "server", "entry-http.js");
+ const webRoot = join(root, "web");
+ const agentEntry = join(root, "agent", "zcode.cjs");
+ 
++function resolveRuntimeHostPath() {
++  if (process.platform !== "win32") return undefined;
++  return join(root, "tools", "runtime-host", `win32-${process.arch}`, "zcode-runtime-host.exe");
++}
++
++function ensureUtf8Console() {
++  if (process.platform !== "win32" || !process.stdout.isTTY) return () => {};
++  const comSpec = process.env.ComSpec ?? "cmd.exe";
++  const query = spawnSync(comSpec, ["/d", "/c", "chcp"], {
++    encoding: "utf8",
++    stdio: ["ignore", "pipe", "ignore"],
++    timeout: 1000,
++  });
++  const previous = (query.stdout ?? "").match(/(\d{3,5})/)?.[1];
++  if (previous === "65001") return () => {};
++  // 中文 Windows 默认代码页为 936；TUI 按 UTF-8 渲染，启动前切换到 65001 避免乱码。
++  spawnSync(comSpec, ["/d", "/c", "chcp", "65001"], {
++    stdio: ["ignore", "pipe", "ignore"],
++    timeout: 1000,
++  });
++  return () => {
++    if (!previous || previous === "65001") return;
++    spawnSync(comSpec, ["/d", "/c", "chcp", previous], {
++      stdio: ["ignore", "pipe", "ignore"],
++      timeout: 1000,
++    });
++  };
++}
++
+ function usage() {
+   return `Usage:
+   zcode --web [--host <host>] [--port <port>] [--workspace <path>] [--open|--no-open] [--token <token>|--no-token]
+@@ -175,6 +204,7 @@ async function serve(options) {
+   const open = options.open ?? isLocalHost(options.host);
+   const localUrl = formatUrl(options.host, port, token);
+ 
++  const runtimeHostPath = resolveRuntimeHostPath();
+   const child = spawn(process.execPath, [serverEntry], {
+     cwd: options.workspace,
+     env: {
+@@ -185,6 +215,9 @@ async function serve(options) {
+       ZCODE_SERVER_HOST: options.host,
+       ZCODE_SERVER_WORKSPACE: options.workspace,
+       ZCODE_WEB_STATIC_ROOT: webRoot,
++      ...(runtimeHostPath && !process.env.ZCODE_RUNTIME_HOST_PATH
++        ? { ZCODE_RUNTIME_HOST_PATH: runtimeHostPath }
++        : {}),
+       // 显式关闭 token 时必须清空继承值，否则 --no-token 仍会开启后端鉴权。
+       ZCODE_SERVER_AUTH_TOKEN: token,
+     },
+@@ -263,6 +296,8 @@ try {
+       console.log("Web mode: zcode --web [options] (zcode --web --help for details)\n");
+     }
+     // CLI 自启动子进程依赖 argv[1]；统一指向真正的 Agent 入口，保留 TTY 与所有原始参数。
++    const restoreConsole = ensureUtf8Console();
++    process.once("exit", restoreConsole);
+     process.argv[1] = agentEntry;
+     await import(pathToFileURL(agentEntry).href);
+   }

@@ -1,0 +1,16 @@
+{
+  "packageName": "zcode-npm",
+  "repository": "WSK-build/zcode-npm",
+  "upstream": {
+    "repository": "https://github.com/zai-org/ZCode",
+    "git": "https://github.com/zai-org/ZCode.git",
+    "branch": "main"
+  },
+  "nodeVersion": "24.14.0",
+  "release": {
+    "defaultChannel": "pre",
+    "preSuffix": "pre",
+    "allowStable": false,
+    "previewOnly": true
+  }
+}

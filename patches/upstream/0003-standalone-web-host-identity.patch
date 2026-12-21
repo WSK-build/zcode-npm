@@ -1,0 +1,283 @@
+diff --git a/packages/server/src/http.ts b/packages/server/src/http.ts
+index 3b255a9..4781acc 100644
+--- a/packages/server/src/http.ts
++++ b/packages/server/src/http.ts
+@@ -19,7 +19,10 @@ import {
+   type ISocket,
+ } from "@zcode/rpc";
+ import type { TopicResourcePeers } from "@zcode/services/node";
+-import { TOPIC_RESOURCE_RELAY_CHANNEL } from "@zcode/shared";
++import {
++  buildServerRemoteWorkspaceIdentity,
++  TOPIC_RESOURCE_RELAY_CHANNEL,
++} from "@zcode/shared";
+ import {
+   ServiceCollection,
+   IZCodeAgentService,
+@@ -171,10 +174,12 @@ function resolveServerWorkspaces(options: HttpServerOptions): ServerRemoteWorksp
+     return options.workspaces;
+   }
+   const workspacePath = readTrimmedEnv("ZCODE_SERVER_WORKSPACE") || process.cwd();
++  const serverId = resolveHttpServerId(options);
+   return [
+     {
+       path: workspacePath,
+       label: basename(workspacePath) || workspacePath,
++      workspaceIdentity: buildServerRemoteWorkspaceIdentity({ serverId, workspacePath }),
+     },
+   ];
+ }
+diff --git a/packages/services/src/project-storage/remote-policy.ts b/packages/services/src/project-storage/remote-policy.ts
+index 97417e9..a2f4bc2 100644
+--- a/packages/services/src/project-storage/remote-policy.ts
++++ b/packages/services/src/project-storage/remote-policy.ts
+@@ -27,7 +27,8 @@ export function assertRemoteTaskDirectories(
+   worktreeRoot?: string | null,
+ ): void {
+   if (!ownerHostId || ownerHostId === "local") return;
+-  if (!project) throw new Error("project.remote-project-required");
++  // “不在项目中工作”允许无项目任务；项目校验只在存在 projectId 时执行。
++  if (!project) return;
+   assertRemoteProjectRoots(
+     ownerHostId,
+     project.roots.map((root) => root.rootPath),
+diff --git a/packages/services/src/project/index.ts b/packages/services/src/project/index.ts
+index c6225fc..afba283 100644
+--- a/packages/services/src/project/index.ts
++++ b/packages/services/src/project/index.ts
+@@ -133,8 +133,11 @@ export function createProjectService(options: {
+   /** 彻底删除数据：副作用端口与同一 Host 的行操作；缺省时两条命令报 project.data-unavailable。 */
+   data?: { port: ProjectDataPort; repository(): Promise<ProjectDataRepositoryContract> };
+ }): IProjectService {
++  const ownerHostId = options.ownerHostId ?? "local";
+   const route = async (hostId?: string) => {
+-    if (!hostId || hostId === (options.ownerHostId ?? "local")) return null;
++    // 独立 Web 客户端以 "local" 表示自身 Host；存储宿主为非 local 时映射到 owner。
++    if (!hostId || hostId === ownerHostId || (hostId === "local" && ownerHostId !== "local"))
++      return null;
+     if (!options.resolveHost) throw new Error("project.host-offline");
+     return options.resolveHost(hostId);
+   };
+@@ -214,8 +217,12 @@ export function createProjectService(options: {
+           if (!(await stat(path)).isDirectory()) throw new Error("project.directory-required");
+         }),
+       );
++      const repositoryInput =
++        input.hostId === "local" && ownerHostId !== "local"
++          ? { ...input, hostId: ownerHostId }
++          : input;
+       const result = (await options.repository()).saveProject({
+-        ...input,
++        ...repositoryInput,
+         roots,
+         ...(input.primaryRoot ? { primaryRoot: normalize(input.primaryRoot) } : {}),
+       });
+diff --git a/packages/ui/src/project-sidebar/ProjectComposerMenu.tsx b/packages/ui/src/project-sidebar/ProjectComposerMenu.tsx
+index 4a2317e..d96829a 100644
+--- a/packages/ui/src/project-sidebar/ProjectComposerMenu.tsx
++++ b/packages/ui/src/project-sidebar/ProjectComposerMenu.tsx
+@@ -254,6 +254,7 @@ export function ProjectComposerMenu({
+   };
+   const currentDevice = connectedDevice?.isCurrent() ? connectedDevice : null;
+   const hostId = workspaceIdentity ? remoteHostIdFromWorkspaceIdentity(workspaceIdentity) : null;
++  const localHostId = hostId ?? "local";
+   // 原因：目录可以属于多个项目，tab/cwd 不能决定归属；只读草稿的项目身份。
+   const currentProject = projects.find(
+     (project) =>
+@@ -582,7 +583,8 @@ export function ProjectComposerMenu({
+           directory={directory}
+           service={service}
+           remoteService={remoteService}
+-          defaultDeviceId={activeTaskId && hostId ? hostId : "local"}
++          defaultDeviceId={localHostId}
++          localHostId={localHostId}
+           allowDeviceManagement={canUseRemoteWorkspace}
+           onOpenRemoteWorkspace={onOpenRemoteWorkspace}
+           onClose={() => setCreating(false)}
+@@ -615,6 +617,7 @@ export function ProjectComposerMenu({
+         <ProjectEditor
+           key={projectKey(currentProject)}
+           project={currentProject}
++          localHostId={localHostId}
+           host={directory.hosts.find((host) => host.id === currentProject.hostId)}
+           projects={allProjects.filter(
+             (project) => !availability.get(projectKey(project))?.entryId,
+diff --git a/packages/ui/src/project-sidebar/ProjectCreation.tsx b/packages/ui/src/project-sidebar/ProjectCreation.tsx
+index ecb6091..b50f1c1 100644
+--- a/packages/ui/src/project-sidebar/ProjectCreation.tsx
++++ b/packages/ui/src/project-sidebar/ProjectCreation.tsx
+@@ -35,6 +35,7 @@ export function ProjectCreation({
+   onClose,
+   onSaved,
+   defaultDeviceId,
++  localHostId = "local",
+   allowDeviceManagement = false,
+ }: {
+   workspacePath: string;
+@@ -45,6 +46,7 @@ export function ProjectCreation({
+   service: IProjectService;
+   remoteService: IRemoteProjectService;
+   defaultDeviceId?: string;
++  localHostId?: string;
+   allowDeviceManagement?: boolean;
+   onOpenRemoteWorkspace?: ProjectSidebarProps["onOpenRemoteWorkspace"];
+   onClose(): void;
+@@ -113,7 +115,7 @@ export function ProjectCreation({
+         status: host.connectionStatus ?? "offline",
+       }));
+   const prepareHost = async (hostId: string, isCurrent = () => active.current) => {
+-    if (hostId === "local") return;
++    if (hostId === localHostId) return;
+     const current = (await remoteService.readDirectory()).hosts.find((host) => host.id === hostId);
+     if (!active.current || !isCurrent()) throw new Error("project.creation-cancelled");
+     const previous = admittedHosts.current.get(hostId);
+@@ -142,7 +144,7 @@ export function ProjectCreation({
+   };
+   const saved = async (project: VirtualProject) => {
+     if (!active.current) return;
+-    if (project.hostId !== "local") {
++    if (project.hostId !== localHostId) {
+       const host = admittedHosts.current.get(project.hostId);
+       if (!host) throw new Error("remote-project.host-removed");
+       await remoteService.addEntry({
+@@ -226,6 +228,7 @@ export function ProjectCreation({
+         service={service}
+         devices={devices}
+         defaultDeviceId={defaultDeviceId}
++        localHostId={localHostId}
+         onClose={onClose}
+         onSaved={saved}
+         onBeforeSave={async (hostId) => {
+diff --git a/packages/ui/src/project-sidebar/ProjectEditor.tsx b/packages/ui/src/project-sidebar/ProjectEditor.tsx
+index dfc9609..fc1e1b6 100644
+--- a/packages/ui/src/project-sidebar/ProjectEditor.tsx
++++ b/packages/ui/src/project-sidebar/ProjectEditor.tsx
+@@ -102,6 +102,7 @@ export function ProjectEditor({
+   onDeleted,
+   devices,
+   defaultDeviceId,
++  localHostId = "local",
+   suspended = false,
+   onBeforeSave,
+   onConnectDevice,
+@@ -118,6 +119,7 @@ export function ProjectEditor({
+   onPrepareExisting?(hostId: string, isCurrent: () => boolean): Promise<RemoteProjectHost>;
+   devices?: ProjectDevice[];
+   defaultDeviceId?: string;
++  localHostId?: string;
+   suspended?: boolean;
+   onBeforeSave?(hostId: string): Promise<void>;
+   onConnectDevice?(device: ProjectDevice): Promise<boolean>;
+@@ -136,10 +138,10 @@ export function ProjectEditor({
+   const { intl } = useZCodeIntl();
+   const sidebar = useOptionalProjectDirectory();
+   const platform = useOptionalPlatform();
+-  const [selectedDeviceId, setSelectedDeviceId] = useState(defaultDeviceId ?? "local");
++  const [selectedDeviceId, setSelectedDeviceId] = useState(defaultDeviceId ?? localHostId);
+   const hostId =
+     project?.hostId ?? fixedFolder?.hostId ?? host?.id ?? (devices ? selectedDeviceId : undefined);
+-  const remote = Boolean(hostId && hostId !== "local");
++  const remote = Boolean(hostId && hostId !== localHostId);
+   const msg = (id: string) => intl.formatMessage({ id: `project.${id}` });
+   const [name, setName] = useState(
+     project?.name ?? (fixedFolder ? getPathLeaf(fixedFolder.path) : ""),
+@@ -233,7 +235,7 @@ export function ProjectEditor({
+       return;
+     }
+     // 本地曾统一走 Host 文件列表，绕过系统多选；按项目 Host 与平台能力选入口，不能借当前 tab 判定。
+-    if ((hostId && hostId !== "local") || !platform?.selectDirectories) {
++    if ((hostId && hostId !== localHostId) || !platform?.selectDirectories) {
+       if (remote) {
+         setBusy(true);
+         try {
+@@ -339,7 +341,7 @@ export function ProjectEditor({
+         });
+         if (!accepted || !canCommit()) return;
+       }
+-      await onBeforeSave?.(hostId ?? "local");
++      await onBeforeSave?.(hostId ?? localHostId);
+       if (!canCommit()) return;
+       const saved = await service.saveProject({
+         ...(hostId ? { hostId } : {}),
+@@ -502,12 +504,12 @@ export function ProjectEditor({
+                         <SelectValue>
+                           <DeviceOption
+                             label={
+-                              selectedDeviceId === "local"
++                              selectedDeviceId === localHostId
+                                 ? msg("thisComputer")
+                                 : (selectedDevice?.label ?? selectedDeviceId)
+                             }
+                             status={
+-                              selectedDeviceId === "local"
++                              selectedDeviceId === localHostId
+                                 ? undefined
+                                 : (selectedDevice?.status ?? "offline")
+                             }
+@@ -515,7 +517,7 @@ export function ProjectEditor({
+                         </SelectValue>
+                       </SelectTrigger>
+                       <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
+-                        <SelectItem value="local" data-device-id="local" className={DEVICE_ITEM}>
++                        <SelectItem value={localHostId} data-device-id={localHostId} className={DEVICE_ITEM}>
+                           <DeviceOption label={msg("thisComputer")} />
+                         </SelectItem>
+                         {devices.map((device) => (
+diff --git a/packages/ui/src/project-sidebar/index.tsx b/packages/ui/src/project-sidebar/index.tsx
+index dc452a1..734ab8b 100644
+--- a/packages/ui/src/project-sidebar/index.tsx
++++ b/packages/ui/src/project-sidebar/index.tsx
+@@ -192,6 +192,15 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
+       state.workspaces[props.workspaceIdentity.trim() || props.workspacePath]?.activeTaskId,
+     ),
+   );
++  const localHostId =
++    !props.isDesktop && props.workspaceIdentity?.trim()
++      ? (remoteHostIdFromWorkspaceIdentity(props.workspaceIdentity.trim()) ?? "local")
++      : "local";
++  const creationDefaultDeviceId = props.isDesktop
++    ? hasActiveRemoteTask && props.workspaceIdentity
++      ? (remoteHostIdFromWorkspaceIdentity(props.workspaceIdentity) ?? "local")
++      : "local"
++    : localHostId;
+   const [remotePicker, setRemotePicker] = useState<RemoteProjectHost | null>(null);
+   const { openFiles, openTaskFiles } = useProjectFileTree(props, directory, remoteService);
+   const remoteControlEnabled = useWebRemoteControlFeatureEnabled();
+@@ -452,11 +461,8 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
+               workspaceIdentity={props.workspaceIdentity}
+               onCreateTask={props.onCreateTask}
+               directory={directory}
+-              defaultDeviceId={
+-                hasActiveRemoteTask && props.workspaceIdentity
+-                  ? (remoteHostIdFromWorkspaceIdentity(props.workspaceIdentity) ?? "local")
+-                  : "local"
+-              }
++              defaultDeviceId={creationDefaultDeviceId}
++              localHostId={localHostId}
+               allowDeviceManagement={props.isDesktop === true}
+               projects={tree.projects}
+               service={service}
+@@ -480,6 +486,7 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
+             <ProjectEditor
+               key={editor.project?.id ?? "new"}
+               project={editor.project}
++              localHostId={localHostId}
+               host={directory.hosts.find((host) => host.id === editor.project?.hostId)}
+               projects={tree.projects.filter(
+                 (project) => !availability.get(projectKey(project))?.entryId,
+diff --git a/packages/ui/src/v4/SessionPane.tsx b/packages/ui/src/v4/SessionPane.tsx
+index 5b1ff6d..b352851 100644
+--- a/packages/ui/src/v4/SessionPane.tsx
++++ b/packages/ui/src/v4/SessionPane.tsx
+@@ -1879,8 +1879,11 @@ export function SessionPane({
+ 
+   // 冷恢复可能先连上远端、后恢复项目归属；此时预热会发出缺 projectId 的创建并反复失败。
+   // 直接使用草稿 owner 的归属作为创建前置，选择项目后自然恢复；正式会话和本地未归类不受限。
++  // Standalone Web（非桌面、非远控）没有项目成员恢复流程，允许“不在项目中工作”直接创建会话。
++  const standaloneWebWorkspace = !isDesktop && !compactForRemoteControl;
+   const draftProjectReady =
+     sessionId !== null ||
++    standaloneWebWorkspace ||
+     !isRemoteWorkspaceIdentity(workspaceIdentity ?? "") ||
+     Boolean(composerProjectId);
+   const draftAgentStartupAllowed =

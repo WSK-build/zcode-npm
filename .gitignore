@@ -1,0 +1,14 @@
+# 构建产物（每次运行重新生成）
+.build/
+dist/
+runtime-host/
+
+# 依赖
+node_modules/
+
+# 日志与测试产物
+*.log
+.e2e-artifacts/
+
+# 本地历史备份（不应进入仓库）
+history/

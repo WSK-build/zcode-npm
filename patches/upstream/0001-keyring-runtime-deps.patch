@@ -1,0 +1,12 @@
+diff --git a/scripts/zcode-distribution/assets.mjs b/scripts/zcode-distribution/assets.mjs
+index 245afa4..13cc077 100644
+--- a/scripts/zcode-distribution/assets.mjs
++++ b/scripts/zcode-distribution/assets.mjs
+@@ -12,6 +12,7 @@ const readJson = async (file) => JSON.parse(await readFile(file, "utf8"));
+ const runtimePackageNames = [
+   "@hono/node-server",
+   "@hono/node-ws",
++  "@napi-rs/keyring",
+   "ssh2",
+   "node-pty",
+   "undici",
