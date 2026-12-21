@@ -369,7 +369,7 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          TITLE="发布流水线失败 #${RUN_NUMBER}"
+          TITLE="发布流水线失败"
           EXISTING="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq 'length')"
           if [ "$EXISTING" != "0" ]; then
             echo "已存在相同标题的 open issue，跳过重复创建。"
@@ -378,6 +378,7 @@ jobs:
           {
             echo "预览发布流水线执行失败，已阻止 Release 发布。"
             echo
+            echo "- 运行编号：${RUN_NUMBER}"
             echo "- 运行记录：${RUN_URL}"
             echo "- 计划结果：${PLAN_RESULT}"
             echo "- runtime-host：${RUNTIME_HOST_RESULT}"
@@ -394,7 +395,7 @@ jobs:
   cleanup_artifacts:
     name: cleanup-artifacts
     needs: [plan, prepare_runtime_host, build, verify_runtime, verify_install, publish_release]
-    if: false && needs.plan.outputs.should_build == 'true' && (needs.prepare_runtime_host.result == 'success' || needs.build.result == 'success')
+    if: always() && needs.plan.outputs.should_build == 'true' && (needs.prepare_runtime_host.result == 'success' || needs.build.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
       actions: write

@@ -298,7 +298,8 @@ const [root, outFile, cwd, shell, command] = process.argv.slice(2);
 const req = createRequire(join(root, "package.json"));
 const pty = req("node-pty");
 let output = "";
-const term = pty.spawn(shell, ["/d", "/s", "/c", command], {
+const args = "/d /s /c " + command;
+const term = pty.spawn(shell, args, {
   name: "xterm-256color",
   cols: 120,
   rows: 30,
