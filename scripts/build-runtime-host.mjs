@@ -5,6 +5,7 @@
 //
 // 用法：node scripts/build-runtime-host.mjs --source .build/src/zcode [--archs x64,arm64]
 
+import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -17,6 +18,24 @@ const options = parseArgs(process.argv.slice(2), {
 });
 const sourceRoot = resolve(repoRoot, options.source ?? ".build/src/zcode");
 const inputDir = options["input-dir"] ? resolve(repoRoot, options["input-dir"]) : null;
+
+function detectWindowsCmakeGenerator() {
+  if (process.env.ZCODE_WINDOWS_CMAKE_GENERATOR) return process.env.ZCODE_WINDOWS_CMAKE_GENERATOR;
+  const roots = [
+    process.env.ProgramFiles,
+    process.env["ProgramFiles(x86)"],
+    "C:/Program Files",
+    "C:/Program Files (x86)",
+  ].filter(Boolean);
+  for (const programFiles of roots) {
+    const vsRoot = join(programFiles, "Microsoft Visual Studio");
+    if (existsSync(join(vsRoot, "18"))) return "Visual Studio 18 2026";
+    if (existsSync(join(vsRoot, "2022"))) return "Visual Studio 17 2022";
+  }
+  return undefined;
+}
+const windowsCmakeGenerator = process.platform === "win32" ? detectWindowsCmakeGenerator() : undefined;
+if (windowsCmakeGenerator) console.log(`[runtime-host] CMake generator: ${windowsCmakeGenerator}`);
 const archs = String(options.archs)
   .split(",")
   .map((item) => item.trim())
@@ -58,6 +77,7 @@ for (const arch of archs) {
       cwd: sourceRoot,
       env: {
         ...process.env,
+        ...(windowsCmakeGenerator ? { ZCODE_WINDOWS_CMAKE_GENERATOR: windowsCmakeGenerator } : {}),
         ...(arch === "arm64" && process.env.ZCODE_WINDOWS_ARM64_CXX
           ? { ZCODE_WINDOWS_CXX: process.env.ZCODE_WINDOWS_ARM64_CXX }
           : {}),
