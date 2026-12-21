@@ -278,46 +278,76 @@ export async function startWebServer(root, { env, workspace, timeoutMs = 90000 }
 
 async function runWindowsTuiCheck(root, { env, workspace }) {
   if (process.platform !== "win32") return { skipped: true, reason: "非 Windows 平台" };
-  const requireFromRoot = createRequire(join(root, "package.json"));
-  const pty = requireFromRoot("node-pty");
-  let output = "";
   const shell = process.env.ComSpec ?? "cmd.exe";
   const command = `chcp 936>nul & "${process.execPath}" "${join(root, "bin", "zcode.mjs")}"`;
   const ptyEnv = Object.fromEntries(
     Object.entries(env).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]),
   );
-  const terminal = pty.spawn(shell, ["/d", "/s", "/c", command], {
-    name: "xterm-256color",
-    cols: 120,
-    rows: 30,
-    cwd: workspace,
-    env: ptyEnv,
-  });
-  terminal.onData((data) => {
-    output += data;
-  });
+  const scratch = await mkdtemp(join(tmpdir(), "zcode-tui-pty-"));
+  const helperPath = join(scratch, "capture.cjs");
+  const outputPath = join(scratch, "output.txt");
+  // node-pty 的 ConPTY kill() 会 fork conpty_console_list_agent，在无交互控制台的 CI runner 上
+  // AttachConsole 失败导致未捕获异常。这里用独立子进程采集 TUI 输出，结束后用 taskkill 杀掉进程树，
+  // 不触发该 helper。
+  const helper = `
+const { createRequire } = require("node:module");
+const { spawnSync } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const [root, outFile, cwd, shell, command] = process.argv.slice(2);
+const req = createRequire(join(root, "package.json"));
+const pty = req("node-pty");
+let output = "";
+const term = pty.spawn(shell, ["/d", "/s", "/c", command], {
+  name: "xterm-256color",
+  cols: 120,
+  rows: 30,
+  cwd,
+  env: process.env,
+});
+term.onData((data) => { output += data; });
+setTimeout(() => {
+  writeFileSync(outFile, output, "utf8");
   try {
-    await sleep(9000);
-  } finally {
-    try {
-      terminal.kill();
-    } catch {
-      /* noop */
+    spawnSync("taskkill", ["/PID", String(term.pid), "/T", "/F"], {
+      stdio: "ignore",
+      timeout: 10000,
+      windowsHide: true,
+    });
+  } catch {}
+  process.exit(0);
+}, 9000);
+`;
+  try {
+    await writeFile(helperPath, helper, "utf8");
+    const capture = spawnSync(
+      process.execPath,
+      [helperPath, root, outputPath, workspace, shell, command],
+      { env: ptyEnv, encoding: "utf8", timeout: 30000, windowsHide: true },
+    );
+    if (capture.error) throw new Error(`Windows TUI 采集进程失败：${capture.error.message}`);
+    if (capture.status !== 0) {
+      throw new Error(
+        `Windows TUI 采集进程退出码 ${capture.status}\nstdout:\n${capture.stdout ?? ""}\nstderr:\n${capture.stderr ?? ""}`,
+      );
     }
+    const output = await readFile(outputPath, "utf8");
+    const plain = output
+      .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+    if (plain.length < 200) {
+      throw new Error(`Windows TUI 在 CP936 控制台输出过短（${plain.length} 字符）：${plain.slice(0, 500)}`);
+    }
+    if (plain.includes("锟斤拷") || plain.includes("\uFFFD")) {
+      throw new Error(`Windows TUI 在 CP936 控制台仍出现乱码：${plain.slice(0, 800)}`);
+    }
+    if (!/(ZCODE|ZCode|Type a prompt|Build)/i.test(plain)) {
+      throw new Error(`Windows TUI 未见预期启动界面：${plain.slice(0, 800)}`);
+    }
+    return { skipped: false, outputLength: plain.length };
+  } finally {
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  const plain = output
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
-  if (plain.length < 200) {
-    throw new Error(`Windows TUI 在 CP936 控制台输出过短（${plain.length} 字符）：${plain.slice(0, 500)}`);
-  }
-  if (plain.includes("锟斤拷") || plain.includes("\uFFFD")) {
-    throw new Error(`Windows TUI 在 CP936 控制台仍出现乱码：${plain.slice(0, 800)}`);
-  }
-  if (!/(ZCODE|ZCode|Type a prompt|Build)/i.test(plain)) {
-    throw new Error(`Windows TUI 未见预期启动界面：${plain.slice(0, 800)}`);
-  }
-  return { skipped: false, outputLength: plain.length };
 }
 
 async function readAgentLogTail(home) {
