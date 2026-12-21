@@ -33,6 +33,7 @@
 | `0001-keyring-runtime-deps.patch` | 将 `@napi-rs/keyring` 纳入上游运行时依赖收集 |
 | `0002-windows-runtime-support.patch` | Windows runtime-host 打包与解析、启动器传入实现路径、Windows 控制台 UTF-8 代码页切换 |
 | `0003-standalone-web-host-identity.patch` | standalone Web 的 host 身份统一（项目目录/创建/工作区身份）与“不在项目中工作”支持 |
+| `0004-windows-cmake-generator.patch` | Windows runner 上自动选择 Visual Studio 17/18 CMake 生成器 |
 
 ## 验收门禁（任何一步失败即停止，不创建/不更新 Release）
 

@@ -113,16 +113,9 @@ jobs:
           node scripts/fetch-source.mjs --commit "$UPSTREAM_COMMIT" --version "$UPSTREAM_VERSION" --build-version "$BUILD_VERSION" --channel "$CHANNEL"
 
       - name: Build Windows runtime host
-        shell: pwsh
         env:
           ARCH: ${{ matrix.arch }}
-        run: |
-          cmake --version
-          (Get-Command cmake).Source
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
-          if (Test-Path $vswhere) { & $vswhere -all -products * -property installationPath }
-          Get-ChildItem (Join-Path $env:ProgramFiles "Microsoft Visual Studio") -ErrorAction SilentlyContinue | Select-Object Name
-          node scripts/build-runtime-host.mjs --source .build/src/zcode --archs "$env:ARCH"
+        run: node scripts/build-runtime-host.mjs --source .build/src/zcode --archs "$ARCH"
 
       - name: Upload runtime host
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
