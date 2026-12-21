@@ -126,7 +126,22 @@ export async function runUiChecks({
       return page.locator("main").getByRole("textbox").first();
     };
     const composer = await composerLocator();
-    await composer.waitFor({ timeout: 60000 });
+    try {
+      await composer.waitFor({ timeout: 60000 });
+    } catch (error) {
+      const debug = await page
+        .evaluate(() => ({
+          url: location.href,
+          title: document.title,
+          bodyText: document.body?.innerText?.slice(0, 2500) ?? "",
+          htmlSnippet: document.body?.innerHTML?.slice(0, 1200) ?? "",
+        }))
+        .catch(() => ({ error: "evaluate failed" }));
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}\nUI debug: ${JSON.stringify(debug)}\npageErrors: ${JSON.stringify(pageErrors)}`,
+        { cause: error },
+      );
+    }
     await page.waitForTimeout(1500);
 
     // 1) 不在项目中工作：发送消息
