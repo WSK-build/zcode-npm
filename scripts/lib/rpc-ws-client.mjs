@@ -258,7 +258,9 @@ export async function connectRpc(wsUrl, { timeoutMs = 15000 } = {}) {
     async call(channel, command, arg, callTimeoutMs = 30000) {
       await waitInitialized();
       const id = nextRequestId++;
-      const body = serializeHeaderAndBody([REQUEST_PROMISE, id, channel, command], arg);
+      // 上游 ProxyChannel.toService 按位置参数数组发送（channel.call(method, [...args])）。
+      const methodArgs = arg === undefined ? [] : [arg];
+      const body = serializeHeaderAndBody([REQUEST_PROMISE, id, channel, command], methodArgs);
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pending.delete(id);
