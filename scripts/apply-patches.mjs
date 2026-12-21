@@ -4,7 +4,7 @@
 //
 // 用法：node scripts/apply-patches.mjs --source .build/src/zcode [--patches patches/upstream] [--manifest .build/patches.json]
 
-import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
+import { readdir, writeFile, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 import { parseArgs, repoRoot, requireArgs, run, sha256File } from "./lib/common.mjs";
@@ -26,13 +26,22 @@ const entries = (await readdir(patchesDir, { withFileTypes: true }))
   .sort();
 if (entries.length === 0) throw new Error(`补丁目录为空或不存在：${patchesDir}`);
 
+// 源码解压在仓库的 .build/ 下（被 .gitignore 忽略）；普通 git apply 会静默跳过被忽略路径。
+// 设置 GIT_CEILING_DIRECTORIES 阻止向上发现宿主仓库，让 git apply 按纯文件树应用并严格校验。
+const applyEnv = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(sourceRoot) };
+
 const applied = [];
 for (const name of entries) {
   const patchPath = join(patchesDir, name);
   console.log(`[patches] check ${name}`);
-  run("git", ["apply", "--check", "--whitespace=nowarn", patchPath], { cwd: sourceRoot });
+  run("git", ["apply", "--check", "--whitespace=nowarn", patchPath], { cwd: sourceRoot, env: applyEnv });
   console.log(`[patches] apply ${name}`);
-  run("git", ["apply", "--whitespace=nowarn", patchPath], { cwd: sourceRoot });
+  run("git", ["apply", "--whitespace=nowarn", patchPath], { cwd: sourceRoot, env: applyEnv });
+  // 反向校验：确保补丁真实写入文件，而不是被静默跳过。
+  run("git", ["apply", "--reverse", "--check", "--whitespace=nowarn", patchPath], {
+    cwd: sourceRoot,
+    env: applyEnv,
+  });
   applied.push({ name, sha256: await sha256File(patchPath) });
 }
 
