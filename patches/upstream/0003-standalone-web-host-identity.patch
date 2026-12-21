@@ -1,5 +1,5 @@
 diff --git a/packages/server/src/http.ts b/packages/server/src/http.ts
-index 3b255a9..4781acc 100644
+index 3b255a92..4781acce 100644
 --- a/packages/server/src/http.ts
 +++ b/packages/server/src/http.ts
 @@ -19,7 +19,10 @@ import {
@@ -27,8 +27,20 @@ index 3b255a9..4781acc 100644
      },
    ];
  }
+diff --git a/packages/services/src/node.ts b/packages/services/src/node.ts
+index 11dd252e..bc749243 100644
+--- a/packages/services/src/node.ts
++++ b/packages/services/src/node.ts
+@@ -2354,6 +2354,7 @@ export function createLocalServices(options: {
+       read: (params) => fileService.readdir(params),
+     },
+     ownerHostId: options?.projectStorageHostId,
++    allowProjectlessSessions: options?.serviceAuthorityMode === "standalone-server",
+     resolveHost: options?.resolveProjectHostService,
+     repository: () => taskIndexRepo.getProjectRepository(),
+     workspaceDirectory: join(projectDataRoot(), "workspace"),
 diff --git a/packages/services/src/project-storage/remote-policy.ts b/packages/services/src/project-storage/remote-policy.ts
-index 97417e9..a2f4bc2 100644
+index 97417e9b..a2f4bc2c 100644
 --- a/packages/services/src/project-storage/remote-policy.ts
 +++ b/packages/services/src/project-storage/remote-policy.ts
 @@ -27,7 +27,8 @@ export function assertRemoteTaskDirectories(
@@ -42,10 +54,19 @@ index 97417e9..a2f4bc2 100644
      ownerHostId,
      project.roots.map((root) => root.rootPath),
 diff --git a/packages/services/src/project/index.ts b/packages/services/src/project/index.ts
-index c6225fc..afba283 100644
+index c6225fc6..2508f56c 100644
 --- a/packages/services/src/project/index.ts
 +++ b/packages/services/src/project/index.ts
-@@ -133,8 +133,11 @@ export function createProjectService(options: {
+@@ -126,6 +126,8 @@ export function createProjectService(options: {
+   repository(): Promise<ProjectRepositoryContract>;
+   workspaceDirectory: string;
+   ownerHostId?: string;
++  /** 独立 Server 同时承载本地 Web UI，允许“不在项目中工作”创建无项目草稿目录。 */
++  allowProjectlessSessions?: boolean;
+   directories?: ProjectDirectoryPort;
+   /** 只解析现有连接；连接缺失拒绝，不创建替代 Host。 */
+   resolveHost?: (hostId: string) => Promise<IProjectService>;
+@@ -133,8 +135,11 @@ export function createProjectService(options: {
    /** 彻底删除数据：副作用端口与同一 Host 的行操作；缺省时两条命令报 project.data-unavailable。 */
    data?: { port: ProjectDataPort; repository(): Promise<ProjectDataRepositoryContract> };
  }): IProjectService {
@@ -58,7 +79,7 @@ index c6225fc..afba283 100644
      if (!options.resolveHost) throw new Error("project.host-offline");
      return options.resolveHost(hostId);
    };
-@@ -214,8 +217,12 @@ export function createProjectService(options: {
+@@ -214,8 +219,12 @@ export function createProjectService(options: {
            if (!(await stat(path)).isDirectory()) throw new Error("project.directory-required");
          }),
        );
@@ -72,19 +93,241 @@ index c6225fc..afba283 100644
          roots,
          ...(input.primaryRoot ? { primaryRoot: normalize(input.primaryRoot) } : {}),
        });
+@@ -282,7 +291,8 @@ export function createProjectService(options: {
+       const id = params?.projectId;
+       const remoteOwner = Boolean(options.ownerHostId && options.ownerHostId !== "local");
+       // 旧入口可绕过项目直接在远端 mkdir；必须在目录或会话副作用之前拒绝。
+-      if (remoteOwner && !id) throw new Error("project.remote-project-required");
++      if (remoteOwner && !id && !options.allowProjectlessSessions)
++        throw new Error("project.remote-project-required");
+       if (id && creationFlights.has(id)) return creationFlights.get(id)!;
+       const flight = (async (): Promise<ProjectDirectories> => {
+         if (!id) {
+diff --git a/packages/ui/src/App.tsx b/packages/ui/src/App.tsx
+index 822ee574..1e2d27d4 100644
+--- a/packages/ui/src/App.tsx
++++ b/packages/ui/src/App.tsx
+@@ -3,7 +3,12 @@ import { PluginUiWorkspaceProvider } from "@/plugin-ui/index.js";
+ /* eslint-disable max-lines -- App 当前集中编排 workspace 级状态、导航、Git 派生数据和 shell wiring；已将新增 side pane memory 桥接抽出，剩余拆分需要按 shell 边界单独重构。 */
+ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+ import { useShallow } from "zustand/react/shallow";
+-import { resolveWorkspaceKey, type GitChangeSourceId, type WorkspacePurpose } from "@zcode/shared";
++import {
++  buildRemoteHostWorkspaceIdentity,
++  resolveWorkspaceKey,
++  type GitChangeSourceId,
++  type WorkspacePurpose,
++} from "@zcode/shared";
+ import { useZCodeStore } from "@/store/StoreProvider.js";
+ import { getVisibleTaskMetas, useZCodeSessionStore } from "@/store/zcodeSessionStore.js";
+ import { useTaskQueryCacheStore } from "@/store/taskQueryCacheStore.js";
+@@ -70,7 +75,10 @@ import {
+ } from "@/app-shell/useWorkspaceTaskNavigation.js";
+ import { useTaskSidePaneMemoryBridge } from "@/app-shell/useTaskSidePaneMemoryBridge.js";
+ import { resolveAppWorkspaceRpcTarget } from "@/app-shell/workspaceRpcTarget.js";
+-import { useWorkspaceServicesResolution } from "@/hooks/useWorkspaceServices.js";
++import {
++  useBaseWorkspaceLocalHostId,
++  useWorkspaceServicesResolution,
++} from "@/hooks/useWorkspaceServices.js";
+ import { useWorkspaceTerminalTaskNotifications } from "@/hooks/useTaskNotifications.js";
+ import { useMarketingTaskCompletionRefresh } from "@/components/marketing-touch/useMarketingTaskCompletionRefresh.js";
+ import { useOffPeakTaskNotifications } from "@/hooks/useOffPeakTaskNotifications.js";
+@@ -155,6 +163,7 @@ export function App({
+   const { intl, locale, setLocale } = useZCodeIntl();
+   const isOfficeMode = useIsOfficeMode();
+   const platform = usePlatform();
++  const standaloneLocalHostId = useBaseWorkspaceLocalHostId();
+   // 命令中心「重新加载扩展」：只有桌面本机 Host 提供扩展门面时才出现。
+   const reloadExtensions = useReloadExtensions();
+   // 进程内存本地诊断日志：每窗口一个 60s 采样器，
+@@ -785,7 +794,10 @@ export function App({
+       const resolvedTargetWorkspaceIdentity =
+         targetWorkspaceIdentity ??
+         currentTabs.filter(isWorkspaceTab).find((tab) => tab.workspacePath === targetWorkspacePath)
+-          ?.workspaceIdentity;
++          ?.workspaceIdentity ??
++        (standaloneLocalHostId && standaloneLocalHostId !== "local"
++          ? buildRemoteHostWorkspaceIdentity(standaloneLocalHostId, targetWorkspacePath)
++          : undefined);
+       if (
+         isWorkspaceReadOnly(
+           { tabs: currentTabs },
+@@ -850,6 +862,7 @@ export function App({
+       addTab,
+       tabStoreApi,
+       workspaceShellZCodeState.selectedProvider,
++      standaloneLocalHostId,
+       webRemoteControlWorkspaceSwitcher,
+     ],
+   );
+diff --git a/packages/ui/src/Root.tsx b/packages/ui/src/Root.tsx
+index dce6a257..8650deec 100644
+--- a/packages/ui/src/Root.tsx
++++ b/packages/ui/src/Root.tsx
+@@ -46,7 +46,10 @@ import {
+ } from "@/project-sidebar/index.js";
+ import { useTabPersistence, type WorkspacePersistenceGate } from "@/hooks/useTabPersistence.js";
+ import { useTokenRefresh } from "@/hooks/useTokenRefresh.js";
+-import { useWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
++import {
++  BaseServicesOwnWorkspaceIdentityProvider,
++  useWorkspaceServices,
++} from "@/hooks/useWorkspaceServices.js";
+ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+ import { SSHDialog } from "@/SSHDialog.js";
+ import { SettingsPage } from "@/SettingsPage.js";
+@@ -150,6 +153,12 @@ type WelcomeScreenOpenReason =
+  * 外层挂载 StoreProvider（连接广播服务）+ TabStoreProvider，内层处理认证和路由。
+  */
+ export function Root(props: RootProps) {
++  const baseWorkspaceLocalHostId =
++    props.baseServicesOwnWorkspaceIdentity === true
++      ? (props.initialWorkspaceIdentity?.trim()
++          ? (remoteHostIdFromWorkspaceIdentity(props.initialWorkspaceIdentity.trim()) ?? "local")
++          : "local")
++      : null;
+   return (
+     <LucideProvider strokeWidth={DEFAULT_LUCIDE_STROKE_WIDTH}>
+       {/*
+@@ -186,7 +195,11 @@ export function Root(props: RootProps) {
+                             <MarketingTouchProvider desktop={props.isDesktop === true}>
+                               <RemoteConnectionProgressProvider>
+                                 <DataSyncDialogProvider>
+-                                  <RootInner {...props} />
++                                  <BaseServicesOwnWorkspaceIdentityProvider
++                                    localHostId={baseWorkspaceLocalHostId}
++                                  >
++                                    <RootInner {...props} />
++                                  </BaseServicesOwnWorkspaceIdentityProvider>
+                                 </DataSyncDialogProvider>
+                               </RemoteConnectionProgressProvider>
+                             </MarketingTouchProvider>
+diff --git a/packages/ui/src/hooks/useWorkspaceServices.tsx b/packages/ui/src/hooks/useWorkspaceServices.tsx
+index 91e5f241..56b3a216 100644
+--- a/packages/ui/src/hooks/useWorkspaceServices.tsx
++++ b/packages/ui/src/hooks/useWorkspaceServices.tsx
+@@ -1,6 +1,6 @@
+ import type { IServiceAccessor } from "@zcode/services";
+ import { Event, ProxyChannel, type IChannel } from "@zcode/rpc";
+-import { useMemo } from "react";
++import { createContext, useContext, useMemo, type ReactNode } from "react";
+ import { useOptionalServices, useServices } from "@/hooks/useServices.js";
+ import {
+   useRemoteWorkspaceSessionStore,
+@@ -11,6 +11,31 @@ import { useTabStore } from "@/store/TabStoreProvider.js";
+ import { isWorkspaceTab } from "@/store/tabStore.js";
+ import { REMOTE_WORKSPACE_DISCONNECTED_ERROR_CODE } from "@/lib/remoteWorkspaceServiceError.js";
+ 
++/**
++ * 独立 Web Server 的基础连接服务就是 workspaceIdentity 对应的宿主本身；
++ * 该身份是 server 对外暴露的稳定标识，不应按“需要另连远端 session”处理。
++ */
++const BaseServicesOwnWorkspaceIdentityContext = createContext<string | null>(null);
++
++export function BaseServicesOwnWorkspaceIdentityProvider({
++  localHostId,
++  children,
++}: {
++  /** 独立 Web Server 在本机语境下使用的 hostId；null 表示不是独立 Web Server。 */
++  localHostId: string | null;
++  children: ReactNode;
++}) {
++  return (
++    <BaseServicesOwnWorkspaceIdentityContext.Provider value={localHostId}>
++      {children}
++    </BaseServicesOwnWorkspaceIdentityContext.Provider>
++  );
++}
++
++export function useBaseWorkspaceLocalHostId(): string | null {
++  return useContext(BaseServicesOwnWorkspaceIdentityContext);
++}
++
+ let disconnectedRemoteServices: IServiceAccessor | null = null;
+ 
+ interface WorkspaceServiceTargetTab {
+@@ -163,6 +188,7 @@ export function useWorkspaceServicesResolution(
+   options?: { unscopedServices?: IServiceAccessor; forceUnscoped?: boolean },
+ ): WorkspaceServicesResolution {
+   const currentContextServices = useServices();
++  const baseServicesLocalHostId = useContext(BaseServicesOwnWorkspaceIdentityContext);
+   const resolvedRemoteSessionId = useResolvedRemoteWorkspaceSessionId(
+     workspacePath,
+     preferredRemoteSessionId,
+@@ -185,8 +211,9 @@ export function useWorkspaceServicesResolution(
+       workspaceTabs: state.tabs.filter(isWorkspaceTab),
+     }),
+   );
+-  const isRemoteTarget = options?.forceUnscoped ? false : inferredRemoteTarget;
+-  const effectiveRemoteSessionId = options?.forceUnscoped ? null : resolvedRemoteSessionId;
++  const treatAsBaseHost = Boolean(options?.forceUnscoped) || baseServicesLocalHostId !== null;
++  const isRemoteTarget = treatAsBaseHost ? false : inferredRemoteTarget;
++  const effectiveRemoteSessionId = treatAsBaseHost ? null : resolvedRemoteSessionId;
+   const resolvedServices = useRemoteWorkspaceSessionStore((state) =>
+     resolveWorkspaceServicesForTarget({
+       currentContextServices,
 diff --git a/packages/ui/src/project-sidebar/ProjectComposerMenu.tsx b/packages/ui/src/project-sidebar/ProjectComposerMenu.tsx
-index 4a2317e..d96829a 100644
+index 4a2317e3..b891d361 100644
 --- a/packages/ui/src/project-sidebar/ProjectComposerMenu.tsx
 +++ b/packages/ui/src/project-sidebar/ProjectComposerMenu.tsx
-@@ -254,6 +254,7 @@ export function ProjectComposerMenu({
+@@ -25,6 +25,7 @@ import {
+ } from "lucide-react";
+ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+ import { useRemoteConnectionEntryVisibility } from "@/hooks/useRemoteConnectionEntryVisibility.js";
++import { useBaseWorkspaceLocalHostId } from "@/hooks/useWorkspaceServices.js";
+ import { cn } from "@/components/lib/utils.js";
+ import { logger } from "@/logger.js";
+ import { buildServerRemoteWorkspaceIdentity } from "@zcode/shared";
+@@ -254,6 +255,10 @@ export function ProjectComposerMenu({
    };
    const currentDevice = connectedDevice?.isCurrent() ? connectedDevice : null;
    const hostId = workspaceIdentity ? remoteHostIdFromWorkspaceIdentity(workspaceIdentity) : null;
-+  const localHostId = hostId ?? "local";
++  const baseWorkspaceLocalHostId = useBaseWorkspaceLocalHostId();
++  const localHostId =
++    baseWorkspaceLocalHostId ?? (compactForRemoteControl ? (hostId ?? "local") : "local");
++  const isRemoteHost = Boolean(hostId && hostId !== localHostId);
    // 原因：目录可以属于多个项目，tab/cwd 不能决定归属；只读草稿的项目身份。
    const currentProject = projects.find(
      (project) =>
-@@ -582,7 +583,8 @@ export function ProjectComposerMenu({
+@@ -268,7 +273,7 @@ export function ProjectComposerMenu({
+     Boolean(service);
+   const isConversationWorkspace = !currentProject;
+   const canDetachProject =
+-    !hostId &&
++    !isRemoteHost &&
+     allowConversationWorkspaceSelection &&
+     allowConversationWorkspaceDetach &&
+     !isConversationWorkspace;
+@@ -345,7 +350,7 @@ export function ProjectComposerMenu({
+             aria-label={intl.formatMessage({ id: "chat.empty.workspaceMenu" })}
+             data-testid={TID_COMPOSER_WORKSPACE_TRIGGER}
+           >
+-            {hostId ? (
++            {isRemoteHost ? (
+               <Cloud className={currentWorkspaceIconClassName} />
+             ) : (
+               <ProjectFolderIcon
+@@ -395,7 +400,8 @@ export function ProjectComposerMenu({
+             {visibleProjects.map((project) => {
+               const state = availability.get(projectKey(project));
+               const isRemoteWorkspace =
+-                Boolean(state?.entryId) || Boolean(hostId && hostId === project.hostId);
++                Boolean(state?.entryId) ||
++                Boolean(isRemoteHost && hostId === project.hostId);
+               const disabled = state?.online === false;
+               const remoteHost = directory.hosts.find((host) => host.id === project.hostId);
+               const deviceName =
+@@ -519,7 +525,7 @@ export function ProjectComposerMenu({
+                 <span>{intl.formatMessage({ id: "chat.empty.newRemoteConnection" })}</span>
+               </DropdownMenuItem>
+             ) : null}
+-            {allowConversationWorkspaceSelection && !hostId ? (
++            {allowConversationWorkspaceSelection && !isRemoteHost ? (
+               <DropdownMenuCheckboxItem
+                 data-testid={TID_COMPOSER_WORK_OUTSIDE_PROJECT}
+                 checked={isConversationWorkspace}
+@@ -582,7 +588,8 @@ export function ProjectComposerMenu({
            directory={directory}
            service={service}
            remoteService={remoteService}
@@ -94,7 +337,7 @@ index 4a2317e..d96829a 100644
            allowDeviceManagement={canUseRemoteWorkspace}
            onOpenRemoteWorkspace={onOpenRemoteWorkspace}
            onClose={() => setCreating(false)}
-@@ -615,6 +617,7 @@ export function ProjectComposerMenu({
+@@ -615,6 +622,7 @@ export function ProjectComposerMenu({
          <ProjectEditor
            key={projectKey(currentProject)}
            project={currentProject}
@@ -103,7 +346,7 @@ index 4a2317e..d96829a 100644
            projects={allProjects.filter(
              (project) => !availability.get(projectKey(project))?.entryId,
 diff --git a/packages/ui/src/project-sidebar/ProjectCreation.tsx b/packages/ui/src/project-sidebar/ProjectCreation.tsx
-index ecb6091..b50f1c1 100644
+index ecb6091c..b50f1c1c 100644
 --- a/packages/ui/src/project-sidebar/ProjectCreation.tsx
 +++ b/packages/ui/src/project-sidebar/ProjectCreation.tsx
 @@ -35,6 +35,7 @@ export function ProjectCreation({
@@ -149,7 +392,7 @@ index ecb6091..b50f1c1 100644
          onSaved={saved}
          onBeforeSave={async (hostId) => {
 diff --git a/packages/ui/src/project-sidebar/ProjectEditor.tsx b/packages/ui/src/project-sidebar/ProjectEditor.tsx
-index dfc9609..fc1e1b6 100644
+index dfc96093..fc1e1b63 100644
 --- a/packages/ui/src/project-sidebar/ProjectEditor.tsx
 +++ b/packages/ui/src/project-sidebar/ProjectEditor.tsx
 @@ -102,6 +102,7 @@ export function ProjectEditor({
@@ -223,18 +466,57 @@ index dfc9609..fc1e1b6 100644
                            <DeviceOption label={msg("thisComputer")} />
                          </SelectItem>
                          {devices.map((device) => (
+diff --git a/packages/ui/src/project-sidebar/ProjectSections.tsx b/packages/ui/src/project-sidebar/ProjectSections.tsx
+index 9e5da0d5..d28b35a3 100644
+--- a/packages/ui/src/project-sidebar/ProjectSections.tsx
++++ b/packages/ui/src/project-sidebar/ProjectSections.tsx
+@@ -1,5 +1,6 @@
+ import { useContext, type ReactNode } from "react";
+ import { ProjectTaskListContext } from "@/project-sidebar/ProjectTaskListContext.js";
++import { useBaseWorkspaceLocalHostId } from "@/hooks/useWorkspaceServices.js";
+ import { SortableProjects } from "@/project-sidebar/SortableProjects.js";
+ import type {
+   ProjectSidebarProps,
+@@ -39,6 +40,8 @@ export function ProjectSections({
+   onReorder(active: string, over: string): void;
+   loading: boolean;
+ }) {
++  const baseWorkspaceLocalHostId = useBaseWorkspaceLocalHostId();
++  const localHostId = baseWorkspaceLocalHostId ?? "local";
+   const foreignHosts = new Set(directory.hosts.map((host) => host.id));
+   const reveal = useContext(ProjectTaskListContext).revealTask;
+   const revealSection =
+@@ -55,7 +58,7 @@ export function ProjectSections({
+         : "conversations"
+       : undefined;
+   const localTasks = selectProjectRows(tree, { kind: "project", projectId: null }).filter(
+-    (task) => task.hostId === "local" && !foreignHosts.has(task.hostId),
++    (task) => task.hostId === localHostId && !foreignHosts.has(task.hostId),
+   );
+   return (
+     <PurposeSections
 diff --git a/packages/ui/src/project-sidebar/index.tsx b/packages/ui/src/project-sidebar/index.tsx
-index dc452a1..734ab8b 100644
+index dc452a1b..5c6f29a9 100644
 --- a/packages/ui/src/project-sidebar/index.tsx
 +++ b/packages/ui/src/project-sidebar/index.tsx
-@@ -192,6 +192,15 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
+@@ -19,6 +19,7 @@ import type {
+ import { useProjectPinIntent } from "@/project-sidebar/useProjectPinIntent.js";
+ import { ProjectTaskListContext } from "@/project-sidebar/ProjectTaskListContext.js";
+ import { useWebRemoteControlStatus } from "@/hooks/useWebRemoteControlStatus.js";
++import { useBaseWorkspaceLocalHostId } from "@/hooks/useWorkspaceServices.js";
+ import { useProjectRemoteSync } from "@/project-sidebar/useProjectRemoteSync.js";
+ import { useProjectConnectionDiagnostics } from "@/project-sidebar/useProjectConnectionDiagnostics.js";
+ import { useWebRemoteControlFeatureEnabled } from "@/WebRemoteControlFeatureProvider.js";
+@@ -192,6 +193,17 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
        state.workspaces[props.workspaceIdentity.trim() || props.workspacePath]?.activeTaskId,
      ),
    );
++  const baseWorkspaceLocalHostId = useBaseWorkspaceLocalHostId();
 +  const localHostId =
-+    !props.isDesktop && props.workspaceIdentity?.trim()
++    baseWorkspaceLocalHostId ??
++    (props.isWebRemoteControl && props.workspaceIdentity?.trim()
 +      ? (remoteHostIdFromWorkspaceIdentity(props.workspaceIdentity.trim()) ?? "local")
-+      : "local";
++      : "local");
 +  const creationDefaultDeviceId = props.isDesktop
 +    ? hasActiveRemoteTask && props.workspaceIdentity
 +      ? (remoteHostIdFromWorkspaceIdentity(props.workspaceIdentity) ?? "local")
@@ -243,7 +525,7 @@ index dc452a1..734ab8b 100644
    const [remotePicker, setRemotePicker] = useState<RemoteProjectHost | null>(null);
    const { openFiles, openTaskFiles } = useProjectFileTree(props, directory, remoteService);
    const remoteControlEnabled = useWebRemoteControlFeatureEnabled();
-@@ -452,11 +461,8 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
+@@ -452,11 +464,8 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
                workspaceIdentity={props.workspaceIdentity}
                onCreateTask={props.onCreateTask}
                directory={directory}
@@ -257,7 +539,7 @@ index dc452a1..734ab8b 100644
                allowDeviceManagement={props.isDesktop === true}
                projects={tree.projects}
                service={service}
-@@ -480,6 +486,7 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
+@@ -480,6 +489,7 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
              <ProjectEditor
                key={editor.project?.id ?? "new"}
                project={editor.project}
@@ -265,8 +547,241 @@ index dc452a1..734ab8b 100644
                host={directory.hosts.find((host) => host.id === editor.project?.hostId)}
                projects={tree.projects.filter(
                  (project) => !availability.get(projectKey(project))?.entryId,
+diff --git a/packages/ui/src/root/types.ts b/packages/ui/src/root/types.ts
+index 47db3109..6ddfcab8 100644
+--- a/packages/ui/src/root/types.ts
++++ b/packages/ui/src/root/types.ts
+@@ -63,6 +63,8 @@ export interface RootProps {
+   unavailableWorkspacePath?: string;
+   /** 初始 workspace 的身份隔离键，远程工作区需要透传 */
+   initialWorkspaceIdentity?: string;
++  /** 独立 Web Server：基础连接服务直接拥有 initialWorkspaceIdentity 对应的宿主，不按远端等待态处理。 */
++  baseServicesOwnWorkspaceIdentity?: boolean;
+   /** 初始要打开的 task，从全局 task 列表进入时透传 */
+   initialTaskId?: string;
+   /** 手机目录 admission 完成后，在 prewarm 前接收项目和输入草稿。 */
+diff --git a/packages/ui/src/root/useRootWorkspaceActions.ts b/packages/ui/src/root/useRootWorkspaceActions.ts
+index 1b5769be..dd52fc5e 100644
+--- a/packages/ui/src/root/useRootWorkspaceActions.ts
++++ b/packages/ui/src/root/useRootWorkspaceActions.ts
+@@ -3,6 +3,7 @@ import { readProjectSidebarView } from "@/project-sidebar/index.js";
+ /* eslint-disable max-lines -- Root workspace action hook 集中编排项目、远程和 conversation 入口；合并期保持动作边界完整，后续按领域拆分。 */
+ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+ import {
++  buildRemoteHostWorkspaceIdentity,
+   DesktopCommandIds,
+   remoteHostIdFromWorkspaceIdentity,
+   type AppSettings,
+@@ -17,6 +18,7 @@ import type {
+   RemoteConnectionOpenPreference,
+ } from "@/app-shell/types.js";
+ import { useConfirmDialog } from "@/hooks/useConfirmDialog.js";
++import { useBaseWorkspaceLocalHostId } from "@/hooks/useWorkspaceServices.js";
+ import { reportAppTelemetryEvent } from "@/lib/appTelemetry.js";
+ import { resolveLogoutProviderFamilyDomain } from "@/lib/providerFamilyDomainSettings.js";
+ import { isRendererReloadNavigation } from "@/lib/rendererNavigation.js";
+@@ -178,17 +180,50 @@ export function useRootWorkspaceActions({
+   }, [workbenchGroupClientMode]);
+ 
+   const composerClientNamespace = useComposerClientNamespace();
++  const standaloneLocalHostId = useBaseWorkspaceLocalHostId();
++  const expectedLocalHostId = standaloneLocalHostId ?? "local";
++  const isLocalHostId = useCallback(
++    (hostId?: string | null) =>
++      !hostId ||
++      hostId === "local" ||
++      (standaloneLocalHostId !== null && hostId === standaloneLocalHostId),
++    [standaloneLocalHostId],
++  );
++  const resolveStandaloneWorkspaceIdentity = useCallback(
++    (workspacePath?: string, workspaceIdentity?: string) => {
++      if (workspaceIdentity?.trim()) return workspaceIdentity;
++      if (
++        standaloneLocalHostId === null ||
++        standaloneLocalHostId === "local" ||
++        !workspacePath
++      )
++        return workspaceIdentity;
++      return buildRemoteHostWorkspaceIdentity(standaloneLocalHostId, workspacePath);
++    },
++    [standaloneLocalHostId],
++  );
+   const startDraftInWorkspace = useCallback(
+     (workspacePath: string, workspaceIdentity?: string, options?: CreateTaskOptions) => {
++      const effectiveWorkspaceIdentity = resolveStandaloneWorkspaceIdentity(
++        workspacePath,
++        workspaceIdentity,
++      );
+       const projectId =
+         options?.projectId !== undefined
+           ? options.projectId
+-          : (readComposerWorkspaceScope(workspacePath, workspaceIdentity, composerClientNamespace)
+-              ?.projectId ?? null);
+-      const scope = resolveComposerScope(projectId, workspaceIdentity, composerClientNamespace);
++          : (readComposerWorkspaceScope(
++              workspacePath,
++              effectiveWorkspaceIdentity,
++              composerClientNamespace,
++            )?.projectId ?? null);
++      const scope = resolveComposerScope(
++        projectId,
++        effectiveWorkspaceIdentity,
++        composerClientNamespace,
++      );
+       const savedDraft = readV4ComposerDraft(
+         workspacePath,
+-        workspaceIdentity,
++        effectiveWorkspaceIdentity,
+         V4_DRAFT_SCOPE_ROOT,
+         scope,
+       );
+@@ -196,11 +231,11 @@ export function useRootWorkspaceActions({
+         options?.taskGroupId !== undefined
+           ? options.taskGroupId
+           : (savedDraft?.taskGroupId ?? null);
+-      rememberComposerWorkspaceScope(workspacePath, workspaceIdentity, scope);
++      rememberComposerWorkspaceScope(workspacePath, effectiveWorkspaceIdentity, scope);
+       if (options?.draftId) bindPendingTaskDraft(scope, options.draftId, workspacePath);
+       persistV4ComposerDraft(
+         workspacePath,
+-        workspaceIdentity,
++        effectiveWorkspaceIdentity,
+         V4_DRAFT_SCOPE_ROOT,
+         {
+           text: "",
+@@ -216,16 +251,18 @@ export function useRootWorkspaceActions({
+       }
+       useZCodeSessionStore
+         .getState()
+-        .startDraft(workspacePath, options?.provider, workspaceIdentity, {
++        .startDraft(workspacePath, options?.provider, effectiveWorkspaceIdentity, {
+           projectId,
+           taskGroupId,
+         });
+       if (options?.initialComposerDraft) {
+         stageV4ComposerDraftAttachments(
+           workspacePath,
+-          workspaceIdentity,
+-          useZCodeSessionStore.getState().getWorkspaceState(workspacePath, workspaceIdentity)
+-            .draftFocusVersion,
++          effectiveWorkspaceIdentity,
++          useZCodeSessionStore.getState().getWorkspaceState(
++            workspacePath,
++            effectiveWorkspaceIdentity,
++          ).draftFocusVersion,
+           options.initialComposerDraft,
+         );
+       }
+@@ -235,7 +272,7 @@ export function useRootWorkspaceActions({
+         const mention = options?.initialPromptMention;
+         persistV4ComposerDraft(
+           workspacePath,
+-          workspaceIdentity,
++          effectiveWorkspaceIdentity,
+           V4_DRAFT_SCOPE_ROOT,
+           {
+             text: initialPrompt,
+@@ -247,10 +284,15 @@ export function useRootWorkspaceActions({
+         );
+         useZCodeSessionStore
+           .getState()
+-          .requestComposerTextInsert(workspacePath, initialPrompt, workspaceIdentity, mention);
++          .requestComposerTextInsert(
++            workspacePath,
++            initialPrompt,
++            effectiveWorkspaceIdentity,
++            mention,
++          );
+       }
+     },
+-    [workbenchGroupClientMode, composerClientNamespace],
++    [workbenchGroupClientMode, composerClientNamespace, resolveStandaloneWorkspaceIdentity],
+   );
+ 
+   const startNewTaskFromActiveWorkspace = useCallback(
+@@ -348,7 +390,7 @@ export function useRootWorkspaceActions({
+                     (newTaskTarget.workspaceIdentity?.trim() || newTaskTarget.workspacePath),
+               )?.projectId ?? undefined)
+             : (workspace.draftProjectId ?? undefined);
+-          if (projectId && (!hostId || hostId === "local")) {
++          if (projectId && isLocalHostId(hostId)) {
+             // 软删除保留历史 project_id；把它直接继承给新任务会报 not-found 并停在旧页。
+             // 只继承同 Host 的有效项目，草稿也复验；读取失败仍报错，不冒充项目已删除。
+             const projects = tree?.projects ?? (await services.projectService?.readProjects());
+@@ -356,14 +398,16 @@ export function useRootWorkspaceActions({
+             if (
+               !projects.some(
+                 (project) =>
+-                  project.id === projectId && project.hostId === "local" && !project.deleted,
++                  project.id === projectId &&
++                  project.hostId === expectedLocalHostId &&
++                  !project.deleted,
+               )
+             ) {
+               logger.debug("[Root] 新任务不继承已删除的本地项目", { projectId });
+               projectId = undefined;
+             }
+           }
+-          if (hostId && hostId !== "local" && !projectId)
++          if (hostId && !isLocalHostId(hostId) && !projectId)
+             throw new Error("project.remote-project-required");
+         }
+         if (!isCurrent()) return;
+@@ -379,7 +423,7 @@ export function useRootWorkspaceActions({
+         }
+         if (!services.projectService) throw new Error("project.service-unavailable");
+         const pendingDraft =
+-          !projectId && (!hostId || hostId === "local")
++          !projectId && isLocalHostId(hostId)
+             ? ensurePendingTaskDraft(resolveComposerScope(null, undefined, composerClientNamespace))
+             : null;
+         const target = await services.projectService.prepareSession({
+@@ -391,7 +435,7 @@ export function useRootWorkspaceActions({
+             : {}),
+         });
+         if (!isCurrent()) return;
+-        if (hostId && hostId !== "local") {
++        if (hostId && !isLocalHostId(hostId)) {
+           if (!target.workspaceIdentity || !openRemoteProjectWorkspace)
+             throw new Error("project.remote-navigation-unavailable");
+           await openRemoteProjectWorkspace({
+@@ -403,13 +447,21 @@ export function useRootWorkspaceActions({
+               : {}),
+           });
+         }
++        // 独立 Web Server 的 workspace 身份属于基础连接的本地宿主，补回 canonical identity。
++        const preparedTargetIdentity =
++          target.workspaceIdentity ??
++          (standaloneLocalHostId !== null &&
++          standaloneLocalHostId !== "local" &&
++          isLocalHostId(hostId)
++            ? buildRemoteHostWorkspaceIdentity(standaloneLocalHostId, target.workspacePath)
++            : undefined);
+         // 目录准备成功才提交导航；失败保留当前会话和分屏。
+-        if (!hostId || hostId === "local")
++        if (isLocalHostId(hostId))
+           addTab(target.workspacePath, {
+             workspacePurpose: target.projectId ? "project" : "conversation",
+-            ...(target.workspaceIdentity ? { workspaceIdentity: target.workspaceIdentity } : {}),
++            ...(preparedTargetIdentity ? { workspaceIdentity: preparedTargetIdentity } : {}),
+           });
+-        startDraftInWorkspace(target.workspacePath, target.workspaceIdentity, {
++        startDraftInWorkspace(target.workspacePath, preparedTargetIdentity, {
+           ...(typeof request === "string" ? { provider: request } : request),
+           ...(pendingDraft ? { draftId: pendingDraft.draftId } : {}),
+           projectId: target.projectId,
+@@ -455,6 +507,9 @@ export function useRootWorkspaceActions({
+       openMobileProjectDraft,
+       workbenchGroupClientMode,
+       startDraftInWorkspace,
++      standaloneLocalHostId,
++      expectedLocalHostId,
++      isLocalHostId,
+     ],
+   );
+ 
 diff --git a/packages/ui/src/v4/SessionPane.tsx b/packages/ui/src/v4/SessionPane.tsx
-index 5b1ff6d..b352851 100644
+index 5b1ff6de..b3528516 100644
 --- a/packages/ui/src/v4/SessionPane.tsx
 +++ b/packages/ui/src/v4/SessionPane.tsx
 @@ -1879,8 +1879,11 @@ export function SessionPane({
@@ -281,109 +796,11 @@ index 5b1ff6d..b352851 100644
      !isRemoteWorkspaceIdentity(workspaceIdentity ?? "") ||
      Boolean(composerProjectId);
    const draftAgentStartupAllowed =
-
-diff --git a/packages/ui/src/hooks/useWorkspaceServices.tsx b/packages/ui/src/hooks/useWorkspaceServices.tsx
---- a/packages/ui/src/hooks/useWorkspaceServices.tsx
-+++ b/packages/ui/src/hooks/useWorkspaceServices.tsx
-@@ -1,6 +1,6 @@
- import type { IServiceAccessor } from "@zcode/services";
- import { Event, ProxyChannel, type IChannel } from "@zcode/rpc";
--import { useMemo } from "react";
-+import { createContext, useContext, useMemo, type ReactNode } from "react";
- import { useOptionalServices, useServices } from "@/hooks/useServices.js";
- import {
-   useRemoteWorkspaceSessionStore,
-@@ -11,6 +11,26 @@
- import { isWorkspaceTab } from "@/store/tabStore.js";
- import { REMOTE_WORKSPACE_DISCONNECTED_ERROR_CODE } from "@/lib/remoteWorkspaceServiceError.js";
- 
-+/**
-+ * 独立 Web Server 的基础连接服务就是 workspaceIdentity 对应的宿主本身；
-+ * 该身份是 server 对外暴露的稳定标识，不应按“需要另连远端 session”处理。
-+ */
-+const BaseServicesOwnWorkspaceIdentityContext = createContext(false);
-+
-+export function BaseServicesOwnWorkspaceIdentityProvider({
-+  enabled,
-+  children,
-+}: {
-+  enabled: boolean;
-+  children: ReactNode;
-+}) {
-+  return (
-+    <BaseServicesOwnWorkspaceIdentityContext.Provider value={enabled}>
-+      {children}
-+    </BaseServicesOwnWorkspaceIdentityContext.Provider>
-+  );
-+}
-+
- let disconnectedRemoteServices: IServiceAccessor | null = null;
- 
- interface WorkspaceServiceTargetTab {
-@@ -163,6 +183,7 @@
-   options?: { unscopedServices?: IServiceAccessor; forceUnscoped?: boolean },
- ): WorkspaceServicesResolution {
-   const currentContextServices = useServices();
-+  const baseServicesOwnWorkspaceIdentity = useContext(BaseServicesOwnWorkspaceIdentityContext);
-   const resolvedRemoteSessionId = useResolvedRemoteWorkspaceSessionId(
-     workspacePath,
-     preferredRemoteSessionId,
-@@ -185,8 +206,9 @@
-       workspaceTabs: state.tabs.filter(isWorkspaceTab),
-     }),
-   );
--  const isRemoteTarget = options?.forceUnscoped ? false : inferredRemoteTarget;
--  const effectiveRemoteSessionId = options?.forceUnscoped ? null : resolvedRemoteSessionId;
-+  const treatAsBaseHost = Boolean(options?.forceUnscoped) || baseServicesOwnWorkspaceIdentity;
-+  const isRemoteTarget = treatAsBaseHost ? false : inferredRemoteTarget;
-+  const effectiveRemoteSessionId = treatAsBaseHost ? null : resolvedRemoteSessionId;
-   const resolvedServices = useRemoteWorkspaceSessionStore((state) =>
-     resolveWorkspaceServicesForTarget({
-       currentContextServices,
-diff --git a/packages/ui/src/Root.tsx b/packages/ui/src/Root.tsx
---- a/packages/ui/src/Root.tsx
-+++ b/packages/ui/src/Root.tsx
-@@ -46,7 +46,10 @@
- } from "@/project-sidebar/index.js";
- import { useTabPersistence, type WorkspacePersistenceGate } from "@/hooks/useTabPersistence.js";
- import { useTokenRefresh } from "@/hooks/useTokenRefresh.js";
--import { useWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
-+import {
-+  BaseServicesOwnWorkspaceIdentityProvider,
-+  useWorkspaceServices,
-+} from "@/hooks/useWorkspaceServices.js";
- import { useZCodeIntl } from "@/i18n/IntlProvider.js";
- import { SSHDialog } from "@/SSHDialog.js";
- import { SettingsPage } from "@/SettingsPage.js";
-@@ -186,7 +189,11 @@
-                             <MarketingTouchProvider desktop={props.isDesktop === true}>
-                               <RemoteConnectionProgressProvider>
-                                 <DataSyncDialogProvider>
--                                  <RootInner {...props} />
-+                                  <BaseServicesOwnWorkspaceIdentityProvider
-+                                    enabled={props.baseServicesOwnWorkspaceIdentity === true}
-+                                  >
-+                                    <RootInner {...props} />
-+                                  </BaseServicesOwnWorkspaceIdentityProvider>
-                                 </DataSyncDialogProvider>
-                               </RemoteConnectionProgressProvider>
-                             </MarketingTouchProvider>
-diff --git a/packages/ui/src/root/types.ts b/packages/ui/src/root/types.ts
---- a/packages/ui/src/root/types.ts
-+++ b/packages/ui/src/root/types.ts
-@@ -63,6 +63,8 @@
-   unavailableWorkspacePath?: string;
-   /** 初始 workspace 的身份隔离键，远程工作区需要透传 */
-   initialWorkspaceIdentity?: string;
-+  /** 独立 Web Server：基础连接服务直接拥有 initialWorkspaceIdentity 对应的宿主，不按远端等待态处理。 */
-+  baseServicesOwnWorkspaceIdentity?: boolean;
-   /** 初始要打开的 task，从全局 task 列表进入时透传 */
-   initialTaskId?: string;
-   /** 手机目录 admission 完成后，在 prewarm 前接收项目和输入草稿。 */
 diff --git a/packages/web/src/main.tsx b/packages/web/src/main.tsx
+index 5d528917..bab7cbf3 100644
 --- a/packages/web/src/main.tsx
 +++ b/packages/web/src/main.tsx
-@@ -1882,6 +1882,7 @@
+@@ -1882,6 +1882,7 @@ async function bootstrapWebApp() {
              platform={platform}
              initialWorkspaceAbsPath={bootstrap.initialWorkspaceAbsPath}
              initialWorkspaceIdentity={bootstrap.initialWorkspaceIdentity}

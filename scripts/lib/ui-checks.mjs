@@ -1,7 +1,7 @@
 // 关键前端流程冒烟测试（Playwright + 系统 Chrome/Edge）：
-// 1) 不在项目中工作：页面发送消息 -> 收到 mock 模型回复
-// 2) 创建项目：选择文件夹能列出目录 -> 选中目录 -> 信任并创建 -> 项目出现在侧栏
-// 3) 项目内发送消息 -> 收到 mock 模型回复
+// 1) 创建项目：选择文件夹能列出目录 -> 选中目录 -> 信任并创建 -> 项目出现在侧栏
+// 2) 项目内发送消息 -> 收到 mock 模型回复，且任务确实归属该项目
+// 3) 新建任务 -> 选择“不在项目中工作” -> 发送消息 -> 收到 mock 模型回复
 // 使用隔离数据目录与假 API Key，不接触真实账号/本机 ZCode 数据。
 
 import assert from "node:assert/strict";
@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
 import { MOCK_REPLY } from "./mock-provider.mjs";
+import { connectRpc } from "./rpc-ws-client.mjs";
 
 async function launchBrowser(root) {
   const requireFromAgent = createRequire(join(root, "agent", "zcode.cjs"));
@@ -181,6 +182,12 @@ export async function runUiChecks({
       assert.ok(!bodyAfterCreate.includes(bad), `创建项目失败：出现 ${bad}`);
     }
     assertNoFatalLogs(getLogs);
+    const projectNode = page
+      .locator(`[data-project-id][data-project-name="${projectName}"]`)
+      .first();
+    await projectNode.waitFor({ timeout: 30000 });
+    const projectId = await projectNode.getAttribute("data-project-id");
+    assert.ok(projectId, `项目节点缺少 projectId：${projectName}`);
 
     // 2) 项目内发送消息（项目创建成功后草稿自动绑定项目）
     const promptInside = `VERIFY_UI_INSIDE_${Date.now()}`;
@@ -190,6 +197,21 @@ export async function runUiChecks({
     await composerInside.press("Enter");
     await waitMockRequest(mockProvider, promptInside, "UI 项目内消息");
     await waitForReplyCount(repliesBeforeInside + 1, "UI 项目内回复");
+    const rpc = await connectRpc(`${baseUrl.replace(/^http/, "ws")}/ws`);
+    try {
+      const tree = await rpc.call("project", "readTree", { includeDeleted: false }, 30000);
+      const boundTask = (tree.tasks ?? []).find(
+        (task) => task.projectId === projectId && task.workspacePath === workspacePath,
+      );
+      assert.ok(
+        boundTask,
+        `项目内消息未创建归属该项目的任务：projectId=${projectId} workspacePath=${workspacePath} tasks=${JSON.stringify(
+          (tree.tasks ?? []).slice(-5),
+        )}`,
+      );
+    } finally {
+      rpc.close();
+    }
     assertNoFatalLogs(getLogs);
 
     // 3) 新任务回到草稿 -> 选择“不在项目中工作” -> 发送消息
