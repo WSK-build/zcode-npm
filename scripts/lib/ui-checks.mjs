@@ -115,9 +115,10 @@ export async function runUiChecks({
 } = {}) {
   const browser = await launchBrowser(root);
   const pageErrors = [];
+  let page;
   try {
     const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1360, height: 900 } });
-    const page = await context.newPage();
+    page = await context.newPage();
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(baseUrl, { waitUntil: "domcontentloaded" });
     const composerLocator = async () => {
@@ -125,41 +126,27 @@ export async function runUiChecks({
       if ((await byTestId.count()) === 1) return byTestId;
       return page.locator("main").getByRole("textbox").first();
     };
+    const replyCount = () =>
+      page.evaluate((text) => (document.body?.innerText.match(new RegExp(text, "g")) ?? []).length, MOCK_REPLY);
+    const waitForReplyCount = async (minCount, label) => {
+      const deadline = Date.now() + 60000;
+      while (Date.now() < deadline) {
+        if ((await replyCount()) >= minCount) return;
+        await page.waitForTimeout(400);
+      }
+      throw new Error(`${label}：页面未出现第 ${minCount} 条 ${MOCK_REPLY} 回复`);
+    };
     const composer = await composerLocator();
-    try {
-      await composer.waitFor({ timeout: 60000 });
-    } catch (error) {
-      const debug = await page
-        .evaluate(() => ({
-          url: location.href,
-          title: document.title,
-          bodyText: document.body?.innerText?.slice(0, 2500) ?? "",
-          htmlSnippet: document.body?.innerHTML?.slice(0, 1200) ?? "",
-        }))
-        .catch(() => ({ error: "evaluate failed" }));
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)}\nUI debug: ${JSON.stringify(debug)}\npageErrors: ${JSON.stringify(pageErrors)}`,
-        { cause: error },
-      );
-    }
+    await composer.waitFor({ timeout: 60000 });
     await page.waitForTimeout(1500);
 
-    // 1) 不在项目中工作：发送消息
-    const promptOutside = `VERIFY_UI_OUTSIDE_${Date.now()}`;
-    await composer.fill(promptOutside);
-    await composer.press("Enter");
-    await waitMockRequest(mockProvider, promptOutside, "UI 无项目消息");
-    await page.getByText(MOCK_REPLY, { exact: false }).last().waitFor({ timeout: 60000 });
-    assertNoFatalLogs(getLogs);
-
-    // 2) 创建项目流程（覆盖 hostId/local 身份映射与目录浏览）
+    // 1) 创建项目流程（草稿项目菜单仅在草稿态存在，覆盖 hostId 映射与目录浏览）
     const workspaceTrigger = page.getByTestId("composer-workspace-trigger");
-    if ((await workspaceTrigger.count()) === 1) {
-      await workspaceTrigger.click();
-    } else {
-      await page.getByRole("button", { name: /选择项目|Select project/i }).first().click();
-    }
-    await page.getByRole("menuitem", { name: /创建项目|Create project/i }).click();
+    await workspaceTrigger.waitFor({ timeout: 30000 });
+    await workspaceTrigger.click();
+    const createProjectItem = page.getByTestId("composer-create-project");
+    await createProjectItem.waitFor({ timeout: 15000 });
+    await createProjectItem.click();
     // 对话框标题会随“创建项目 / 选择文件夹”步骤变化，因此不把 accessible name 固定死。
     const dialog = page.getByRole("dialog");
     await dialog.waitFor({ timeout: 15000 });
@@ -195,17 +182,53 @@ export async function runUiChecks({
     }
     assertNoFatalLogs(getLogs);
 
-    // 3) 项目内发送消息（项目创建成功后草稿自动绑定项目）
+    // 2) 项目内发送消息（项目创建成功后草稿自动绑定项目）
     const promptInside = `VERIFY_UI_INSIDE_${Date.now()}`;
-    const composer2 = await composerLocator();
-    await composer2.fill(promptInside);
-    await composer2.press("Enter");
+    const repliesBeforeInside = await replyCount();
+    const composerInside = await composerLocator();
+    await composerInside.fill(promptInside);
+    await composerInside.press("Enter");
     await waitMockRequest(mockProvider, promptInside, "UI 项目内消息");
-    await page.waitForTimeout(1000);
+    await waitForReplyCount(repliesBeforeInside + 1, "UI 项目内回复");
     assertNoFatalLogs(getLogs);
+
+    // 3) 新任务回到草稿 -> 选择“不在项目中工作” -> 发送消息
+    const newTaskButton = page.getByTestId("task-new-button").first();
+    await newTaskButton.waitFor({ timeout: 15000 });
+    await newTaskButton.click();
+    const draftTrigger = page.getByTestId("composer-workspace-trigger");
+    await draftTrigger.waitFor({ timeout: 30000 });
+    await draftTrigger.click();
+    const outsideProjectItem = page.getByTestId("composer-work-outside-project");
+    await outsideProjectItem.waitFor({ timeout: 15000 });
+    await outsideProjectItem.click();
+    await page.waitForTimeout(800);
+    const promptOutside = `VERIFY_UI_OUTSIDE_${Date.now()}`;
+    const repliesBeforeOutside = await replyCount();
+    const composerOutside = await composerLocator();
+    await composerOutside.fill(promptOutside);
+    await composerOutside.press("Enter");
+    await waitMockRequest(mockProvider, promptOutside, "UI 无项目消息");
+    await waitForReplyCount(repliesBeforeOutside + 1, "UI 无项目回复");
+    assertNoFatalLogs(getLogs);
+
     assert.deepEqual(pageErrors, [], `页面脚本错误：${pageErrors.join("; ")}`);
 
     return { projectName, workspaceIdentity };
+  } catch (error) {
+    const debug = page
+      ? await page
+          .evaluate(() => ({
+            url: location.href,
+            title: document.title,
+            bodyText: document.body?.innerText?.slice(0, 3500) ?? "",
+          }))
+          .catch(() => ({ error: "evaluate failed" }))
+      : { error: "page not created" };
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}\nUI debug: ${JSON.stringify(debug)}\npageErrors: ${JSON.stringify(pageErrors)}`,
+      { cause: error },
+    );
   } finally {
     await browser.close().catch(() => undefined);
   }
