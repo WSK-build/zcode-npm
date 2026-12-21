@@ -113,9 +113,10 @@ jobs:
           node scripts/fetch-source.mjs --commit "$UPSTREAM_COMMIT" --version "$UPSTREAM_VERSION" --build-version "$BUILD_VERSION" --channel "$CHANNEL"
 
       - name: Build Windows runtime host
+        shell: pwsh
         env:
           ARCH: ${{ matrix.arch }}
-        run: node scripts/build-runtime-host.mjs --source .build/src/zcode --archs "$ARCH"
+        run: node scripts/build-runtime-host.mjs --source .build/src/zcode --archs "$env:ARCH"
 
       - name: Upload runtime host
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
