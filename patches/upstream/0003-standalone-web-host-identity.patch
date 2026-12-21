@@ -281,3 +281,113 @@ index 5b1ff6d..b352851 100644
      !isRemoteWorkspaceIdentity(workspaceIdentity ?? "") ||
      Boolean(composerProjectId);
    const draftAgentStartupAllowed =
+
+diff --git a/packages/ui/src/hooks/useWorkspaceServices.tsx b/packages/ui/src/hooks/useWorkspaceServices.tsx
+--- a/packages/ui/src/hooks/useWorkspaceServices.tsx
++++ b/packages/ui/src/hooks/useWorkspaceServices.tsx
+@@ -1,6 +1,6 @@
+ import type { IServiceAccessor } from "@zcode/services";
+ import { Event, ProxyChannel, type IChannel } from "@zcode/rpc";
+-import { useMemo } from "react";
++import { createContext, useContext, useMemo, type ReactNode } from "react";
+ import { useOptionalServices, useServices } from "@/hooks/useServices.js";
+ import {
+   useRemoteWorkspaceSessionStore,
+@@ -11,6 +11,26 @@
+ import { isWorkspaceTab } from "@/store/tabStore.js";
+ import { REMOTE_WORKSPACE_DISCONNECTED_ERROR_CODE } from "@/lib/remoteWorkspaceServiceError.js";
+ 
++/**
++ * 独立 Web Server 的基础连接服务就是 workspaceIdentity 对应的宿主本身；
++ * 该身份是 server 对外暴露的稳定标识，不应按“需要另连远端 session”处理。
++ */
++const BaseServicesOwnWorkspaceIdentityContext = createContext(false);
++
++export function BaseServicesOwnWorkspaceIdentityProvider({
++  enabled,
++  children,
++}: {
++  enabled: boolean;
++  children: ReactNode;
++}) {
++  return (
++    <BaseServicesOwnWorkspaceIdentityContext.Provider value={enabled}>
++      {children}
++    </BaseServicesOwnWorkspaceIdentityContext.Provider>
++  );
++}
++
+ let disconnectedRemoteServices: IServiceAccessor | null = null;
+ 
+ interface WorkspaceServiceTargetTab {
+@@ -163,6 +183,7 @@
+   options?: { unscopedServices?: IServiceAccessor; forceUnscoped?: boolean },
+ ): WorkspaceServicesResolution {
+   const currentContextServices = useServices();
++  const baseServicesOwnWorkspaceIdentity = useContext(BaseServicesOwnWorkspaceIdentityContext);
+   const resolvedRemoteSessionId = useResolvedRemoteWorkspaceSessionId(
+     workspacePath,
+     preferredRemoteSessionId,
+@@ -185,8 +206,9 @@
+       workspaceTabs: state.tabs.filter(isWorkspaceTab),
+     }),
+   );
+-  const isRemoteTarget = options?.forceUnscoped ? false : inferredRemoteTarget;
+-  const effectiveRemoteSessionId = options?.forceUnscoped ? null : resolvedRemoteSessionId;
++  const treatAsBaseHost = Boolean(options?.forceUnscoped) || baseServicesOwnWorkspaceIdentity;
++  const isRemoteTarget = treatAsBaseHost ? false : inferredRemoteTarget;
++  const effectiveRemoteSessionId = treatAsBaseHost ? null : resolvedRemoteSessionId;
+   const resolvedServices = useRemoteWorkspaceSessionStore((state) =>
+     resolveWorkspaceServicesForTarget({
+       currentContextServices,
+diff --git a/packages/ui/src/Root.tsx b/packages/ui/src/Root.tsx
+--- a/packages/ui/src/Root.tsx
++++ b/packages/ui/src/Root.tsx
+@@ -46,7 +46,10 @@
+ } from "@/project-sidebar/index.js";
+ import { useTabPersistence, type WorkspacePersistenceGate } from "@/hooks/useTabPersistence.js";
+ import { useTokenRefresh } from "@/hooks/useTokenRefresh.js";
+-import { useWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
++import {
++  BaseServicesOwnWorkspaceIdentityProvider,
++  useWorkspaceServices,
++} from "@/hooks/useWorkspaceServices.js";
+ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+ import { SSHDialog } from "@/SSHDialog.js";
+ import { SettingsPage } from "@/SettingsPage.js";
+@@ -186,7 +189,11 @@
+                             <MarketingTouchProvider desktop={props.isDesktop === true}>
+                               <RemoteConnectionProgressProvider>
+                                 <DataSyncDialogProvider>
+-                                  <RootInner {...props} />
++                                  <BaseServicesOwnWorkspaceIdentityProvider
++                                    enabled={props.baseServicesOwnWorkspaceIdentity === true}
++                                  >
++                                    <RootInner {...props} />
++                                  </BaseServicesOwnWorkspaceIdentityProvider>
+                                 </DataSyncDialogProvider>
+                               </RemoteConnectionProgressProvider>
+                             </MarketingTouchProvider>
+diff --git a/packages/ui/src/root/types.ts b/packages/ui/src/root/types.ts
+--- a/packages/ui/src/root/types.ts
++++ b/packages/ui/src/root/types.ts
+@@ -63,6 +63,8 @@
+   unavailableWorkspacePath?: string;
+   /** 初始 workspace 的身份隔离键，远程工作区需要透传 */
+   initialWorkspaceIdentity?: string;
++  /** 独立 Web Server：基础连接服务直接拥有 initialWorkspaceIdentity 对应的宿主，不按远端等待态处理。 */
++  baseServicesOwnWorkspaceIdentity?: boolean;
+   /** 初始要打开的 task，从全局 task 列表进入时透传 */
+   initialTaskId?: string;
+   /** 手机目录 admission 完成后，在 prewarm 前接收项目和输入草稿。 */
+diff --git a/packages/web/src/main.tsx b/packages/web/src/main.tsx
+--- a/packages/web/src/main.tsx
++++ b/packages/web/src/main.tsx
+@@ -1882,6 +1882,7 @@
+             platform={platform}
+             initialWorkspaceAbsPath={bootstrap.initialWorkspaceAbsPath}
+             initialWorkspaceIdentity={bootstrap.initialWorkspaceIdentity}
++            baseServicesOwnWorkspaceIdentity
+             initialTaskId={bootstrap.initialTaskId}
+             restoreSession={bootstrap.restoreSession}
+             allowOpenWorkspace={bootstrap.allowOpenWorkspace}

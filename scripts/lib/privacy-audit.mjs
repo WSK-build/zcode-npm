@@ -23,7 +23,8 @@ export const DEFAULT_RULES = [
   {
     id: "unix-root-path",
     description: "/root 下绝对路径",
-    pattern: /\/root\/[A-Za-z0-9._/-]+/g,
+    // 排除仓库相对路径中的 src/root/types.ts 这类子目录，只匹配 root 用户 home 的绝对路径。
+    pattern: /(^|[^A-Za-z0-9._/-])\/root\/[A-Za-z0-9._/-]+/g,
   },
   {
     id: "credential-secret-assignment",

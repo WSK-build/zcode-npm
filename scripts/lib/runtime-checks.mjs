@@ -372,6 +372,23 @@ export async function runRuntimeSuite(root, { version, upstreamVersion, skipUi =
   try {
     try {
       await writeMockProviderConfig(isolation.dataBaseDir, mockProvider.baseUrl);
+      // 隔离环境无登录账号；设置 providerFamilyDomain 让独立 Web 不进入账号登录欢迎页。
+      const settingsPath = join(isolation.dataBaseDir, ".zcode", "v2", "setting.json");
+      await mkdir(join(isolation.dataBaseDir, ".zcode", "v2"), { recursive: true });
+      await writeFile(
+        settingsPath,
+        `${JSON.stringify(
+          {
+            locale: "zh-CN",
+            localePreference: "zh-CN",
+            providerFamilyDomain: "zai",
+            providerFamilyDomainMigrated: true,
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
       server = await startWebServer(root, { env: isolation.env, workspace: isolation.workspace });
       if (upstreamVersion && server.serverInfo.version && server.serverInfo.version !== upstreamVersion) {
         throw new Error(`server-info.version=${server.serverInfo.version}，期望 ${upstreamVersion}`);
