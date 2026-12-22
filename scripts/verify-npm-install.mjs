@@ -71,14 +71,28 @@ try {
     npm_config_fund: "false",
     npm_config_update_notifier: "false",
   });
+  // Windows arm64 runner 解包 400MB 级 node_modules 可能超过 5 分钟；超时会留下 npm 子进程，
+  // 进而导致清理临时目录 EBUSY。给 Windows 更长时间，并在超时后显式结束进程树。
+  const installTimeoutMs =
+    Number(process.env.ZCODE_VERIFY_NPM_INSTALL_TIMEOUT_MS) ||
+    (process.platform === "win32" ? 900000 : 300000);
   const result = spawnSync("npm", args, {
     encoding: "utf8",
     cwd: work,
-    timeout: 300000,
+    timeout: installTimeoutMs,
     shell: process.platform === "win32",
     env: isolatedEnv,
   });
-  if (result.error) throw new Error(`npm install 启动失败：${result.error.message}`);
+  if (result.error) {
+    if (process.platform === "win32" && result.pid) {
+      spawnSync("taskkill", ["/PID", String(result.pid), "/T", "/F"], {
+        stdio: "ignore",
+        timeout: 15000,
+        windowsHide: true,
+      });
+    }
+    throw new Error(`npm install 启动失败（timeout=${installTimeoutMs}ms）：${result.error.message}`);
+  }
   if (result.status !== 0) {
     throw new Error(`npm install 失败（退出码 ${result.status}）\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
   }
@@ -100,5 +114,12 @@ try {
   if (suite.ui) console.log(`[npm-install] UI 项目创建/对话通过：${suite.ui.projectName}`);
   console.log(`[npm-install] 通过：npm 安装后的包可运行 CLI / keyring / Web / 会话（${actualPlatform}）`);
 } finally {
-  await rm(work, { recursive: true, force: true });
+  try {
+    await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 1000 });
+  } catch (error) {
+    // 清理失败不能掩盖真正的安装/运行失败；Windows 上残留的 npm 进程可能短暂占用目录。
+    console.warn(
+      `[npm-install] 临时目录清理失败（保留 ${work}）：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
