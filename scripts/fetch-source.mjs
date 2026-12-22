@@ -32,8 +32,19 @@ if (options.version === true || buildVersion === true) throw new Error("--versio
 if (!VERSION_PATTERN.test(options.version)) throw new Error(`--version 格式非法：${options.version}`);
 if (!VERSION_PATTERN.test(buildVersion)) throw new Error(`--build-version 格式非法：${buildVersion}`);
 if (!["pre", "stable"].includes(channel)) throw new Error(`--channel 非法：${channel}`);
-if (config.release?.previewOnly === true && channel !== "pre") {
-  throw new Error("当前配置仅允许 pre 预览通道");
+if (channel === "stable" && buildVersion !== options.version) {
+  throw new Error(`正式版构建版本必须等于上游版本：build-version=${buildVersion}，version=${options.version}`);
+}
+if (channel === "pre" && !buildVersion.startsWith(`${options.version}-`)) {
+  throw new Error(`预览版构建版本必须以 ${options.version}- 开头：${buildVersion}`);
+}
+// 正式版只允许人工触发的 release-stable 工作流显式打开该开关；定时/自动流水线永不设置。
+const manualStableRelease = process.env.ZCODE_ALLOW_STABLE_MANUAL === "true";
+if (config.release?.previewOnly === true && channel !== "pre" && !manualStableRelease) {
+  throw new Error("当前配置仅允许 pre 预览通道；正式版需人工触发 release-stable 工作流");
+}
+if (channel === "stable" && !manualStableRelease) {
+  throw new Error("stable 通道只能通过人工触发的 release-stable 工作流构建");
 }
 
 const out = resolve(repoRoot, options.out);

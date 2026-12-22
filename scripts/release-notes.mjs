@@ -20,8 +20,27 @@ const shortCommit = upstreamCommit.slice(0, 8);
 const commitUrl = `${upstreamRepository}/commit/${upstreamCommit}`;
 const sourceAsset = latest.sourceTarball;
 const tarballAsset = latest.tarball;
-if (channel !== "pre" || prerelease !== true) {
-  throw new Error("Release 文案生成仅支持预览版（channel=pre, prerelease=true）");
+const stable = channel === "stable" && prerelease === false;
+const pre = channel === "pre" && prerelease === true;
+if (!stable && !pre) {
+  throw new Error("Release 文案生成仅支持 pre（prerelease=true）或 stable（prerelease=false）");
+}
+const preSuffix = String(config.release?.preSuffix || "pre").trim() || "pre";
+const promotedFromPreTag = latest.promotedFromPreTag || process.env.STABLE_PRE_TAG;
+if (stable) {
+  if (!/^\d+\.\d+\.\d+$/.test(version) || upstreamVersion !== version) {
+    throw new Error(`正式版版本必须等于上游稳定版本：version=${version}，upstream=${upstreamVersion}`);
+  }
+  if (
+    typeof promotedFromPreTag !== "string" ||
+    !new RegExp(`^v\\d+\\.\\d+\\.\\d+-${preSuffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.\\d+$`).test(
+      promotedFromPreTag,
+    )
+  ) {
+    throw new Error(`正式版缺少合法的来源预览版 tag（promotedFromPreTag）：${String(promotedFromPreTag)}`);
+  }
+} else if (promotedFromPreTag) {
+  throw new Error("预览版不能带 promotedFromPreTag");
 }
 const appliedPatches = Array.isArray(latest.appliedPatches)
   ? latest.appliedPatches.map((item) => item.name).filter(Boolean)
@@ -40,11 +59,20 @@ const checksums = Object.fromEntries(
 
 const tarballSize = await sizeOf(tarballAsset);
 const sourceSize = await sizeOf(sourceAsset);
-const channelTextZh = "预发布候选版（Pre-release）";
-const channelTextEn = "Pre-release candidate";
-const npmZh = "本版本仅发布到 GitHub Release（预览版），不发布 npm 包。请使用上方 Release 资产安装。";
-const npmEn =
-  "This release is distributed via GitHub Releases (pre-release) only; no npm package is published. Install from the Release assets above.";
+const channelTextZh = stable ? "正式版（Stable）" : "预发布候选版（Pre-release）";
+const channelTextEn = stable ? "Stable release" : "Pre-release candidate";
+const provenanceZh = stable
+  ? `本正式版由已验证的预览候选 \`${promotedFromPreTag}\` 使用相同上游提交与相同源码补丁集重新构建并完成全部验收，不是对预览资产的直接改名或转存。`
+  : "";
+const provenanceEn = stable
+  ? `This stable release was rebuilt and fully verified from the same upstream commit and source-patch set as the validated pre-release candidate \`${promotedFromPreTag}\`; it is not a renamed or re-uploaded pre-release asset.`
+  : "";
+const npmZh = stable
+  ? "本版本发布到 GitHub Release。npm registry 发布需维护者人工确认后单独执行，自动化流水线不会执行 `npm publish`。"
+  : "本版本仅发布到 GitHub Release（预览版），不发布 npm 包。请使用上方 Release 资产安装。";
+const npmEn = stable
+  ? "This version is distributed through GitHub Releases. Publishing to the npm registry requires a separate maintainer-confirmed manual step; no automated workflow runs `npm publish`."
+  : "This release is distributed via GitHub Releases (pre-release) only; no npm package is published. Install from the Release assets above.";
 const patchesZh = appliedPatches.length
   ? `\n### 构建时应用的源码补丁\n\n${appliedPatches.map((name) => `- \`${name}\``).join("\n")}\n`
   : "";
@@ -57,11 +85,14 @@ const meta = JSON.stringify({
   upstreamVersion,
   version,
   channel,
+  ...(stable ? { promotedFromPreTag } : {}),
 });
 
 const body = `## 中文
 
 ZCode v${upstreamVersion} 命令行版的第三方非官方构建，与智谱 / Z.ai 无关。本次发布为 **${channelTextZh}**，包版本 \`${version}\`。
+
+${provenanceZh}
 
 | 项目 | 内容 |
 | --- | --- |
@@ -106,6 +137,8 @@ ${npmZh}
 ## English
 
 Unofficial third-party build of the ZCode v${upstreamVersion} command-line edition. Not affiliated with Z.ai. This release is a **${channelTextEn}** with package version \`${version}\`.
+
+${provenanceEn}
 
 | Item | Value |
 | --- | --- |

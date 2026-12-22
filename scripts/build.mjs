@@ -38,6 +38,13 @@ const skipUpstreamBuild = isTrue(options["skip-upstream-build"]);
 
 const { version: upstreamVersion, buildVersion: version, channel, commit } = upstream;
 if (!version) throw new Error(".build/upstream.json 缺少 buildVersion");
+const promotedFromPreTag = channel === "stable" ? process.env.STABLE_PRE_TAG?.trim() : undefined;
+if (channel === "stable" && !promotedFromPreTag) {
+  throw new Error("正式版构建缺少 STABLE_PRE_TAG，无法记录来源预览版");
+}
+if (channel !== "stable" && process.env.STABLE_PRE_TAG) {
+  throw new Error("STABLE_PRE_TAG 只能用于 stable 构建");
+}
 
 // 0) 应用本仓库维护的源码级补丁（keyring 闭包、Windows runtime host、UTF-8 控制台、Web host 身份）
 run("node", [
@@ -207,6 +214,7 @@ await writeFile(
       upstreamCommit: commit,
       upstreamRepository: upstream.repository,
       appliedPatches: patchesManifest.patches ?? [],
+      ...(promotedFromPreTag ? { promotedFromPreTag } : {}),
       releaseBaseUrl,
       tarball: `${packageName}-${version}.tgz`,
       sha256: npmTarballSha256,

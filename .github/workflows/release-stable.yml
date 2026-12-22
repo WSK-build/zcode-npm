@@ -1,0 +1,439 @@
+name: release-stable
+
+# 人工正式版发布：只能从已经验证过的 pre Release 晋升。
+#   - 只允许 workflow_dispatch，绝不由 schedule / push 自动触发。
+#   - 必须输入来源 pre tag，并输入 PROMOTE_TO_STABLE 作为二次确认。
+#   - 校验 pre Release 的上游 commit 与源码补丁集，随后从同一 commit + 同一补丁集重新构建。
+#   - 重新跑完整平台验证；不把 pre 资产改名转存。
+#   - 只发布 GitHub Release；npm registry 发布仍需维护者最后人工执行，不在本工作流内。
+#   - 构建/六平台验收矩阵与 release.yml 有意保持一致；修改其中一处时必须同步另一处。
+
+on:
+  workflow_dispatch:
+    inputs:
+      pre_tag:
+        description: "来源预览版 tag，例如 v4.2.0-pre.0"
+        required: true
+        type: string
+      confirmation:
+        description: "输入 PROMOTE_TO_STABLE 确认这是人工正式版发布"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-stable
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NODE_VERSION: "24.14.0"
+  PNPM_VERSION: "10.33.2"
+
+jobs:
+  plan_stable:
+    name: plan-stable
+    runs-on: ubuntu-24.04
+    outputs:
+      should_release: ${{ steps.plan.outputs.should_release }}
+      pre_tag: ${{ steps.plan.outputs.pre_tag }}
+      stable_version: ${{ steps.plan.outputs.stable_version }}
+      stable_tag: ${{ steps.plan.outputs.stable_tag }}
+      upstream_version: ${{ steps.plan.outputs.upstream_version }}
+      upstream_commit: ${{ steps.plan.outputs.upstream_commit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Validate manual confirmation
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRMATION" != "PROMOTE_TO_STABLE" ]; then
+            echo "确认词不匹配；正式版必须输入 PROMOTE_TO_STABLE。"
+            exit 1
+          fi
+
+      - name: Validate pre candidate and patch provenance
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PRE_TAG: ${{ inputs.pre_tag }}
+        run: |
+          set -euo pipefail
+          node scripts/stable-plan.mjs --pre-tag "$PRE_TAG"
+
+  prepare_runtime_host:
+    name: runtime-host (win32-${{ matrix.arch }})
+    needs: plan_stable
+    if: needs.plan_stable.outputs.should_release == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: windows-2025
+            arch: arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download upstream source
+        env:
+          UPSTREAM_COMMIT: ${{ needs.plan_stable.outputs.upstream_commit }}
+          UPSTREAM_VERSION: ${{ needs.plan_stable.outputs.upstream_version }}
+          BUILD_VERSION: ${{ needs.plan_stable.outputs.stable_version }}
+          CHANNEL: stable
+          ZCODE_ALLOW_STABLE_MANUAL: "true"
+        run: |
+          set -o pipefail
+          node scripts/fetch-source.mjs --commit "$UPSTREAM_COMMIT" --version "$UPSTREAM_VERSION" --build-version "$BUILD_VERSION" --channel "$CHANNEL"
+          node scripts/apply-patches.mjs --source .build/src/zcode --manifest .build/runtime-host-patches.json
+
+      - name: Build Windows runtime host
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: node scripts/build-runtime-host.mjs --source .build/src/zcode --archs "$ARCH"
+
+      - name: Upload runtime host
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stable-runtime-host-win32-${{ matrix.arch }}
+          path: .build/src/zcode/packages/desktop/bundled-tools/win32-${{ matrix.arch }}/runtime-host/zcode-runtime-host.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: build-stable
+    needs: [plan_stable, prepare_runtime_host]
+    if: needs.plan_stable.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pnpm
+        run: |
+          if command -v corepack >/dev/null 2>&1; then
+            corepack enable
+            corepack prepare "pnpm@${PNPM_VERSION}" --activate
+          else
+            npm i -g "pnpm@${PNPM_VERSION}"
+          fi
+
+      - name: Privacy audit (repository)
+        run: node scripts/verify-privacy.mjs
+
+      - name: Download upstream source
+        env:
+          UPSTREAM_COMMIT: ${{ needs.plan_stable.outputs.upstream_commit }}
+          UPSTREAM_VERSION: ${{ needs.plan_stable.outputs.upstream_version }}
+          BUILD_VERSION: ${{ needs.plan_stable.outputs.stable_version }}
+          CHANNEL: stable
+          ZCODE_ALLOW_STABLE_MANUAL: "true"
+        run: |
+          set -o pipefail
+          node scripts/fetch-source.mjs --commit "$UPSTREAM_COMMIT" --version "$UPSTREAM_VERSION" --build-version "$BUILD_VERSION" --channel "$CHANNEL"
+
+      - name: Download runtime host (x64)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: stable-runtime-host-win32-x64
+          path: runtime-host/win32-x64
+
+      - name: Download runtime host (arm64)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: stable-runtime-host-win32-arm64
+          path: runtime-host/win32-arm64
+
+      - name: Cache pnpm store
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-${{ runner.os }}-${{ hashFiles('.build/src/zcode/pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.os }}-
+
+      - name: Build, patch and package stable
+        env:
+          STABLE_PRE_TAG: ${{ needs.plan_stable.outputs.pre_tag }}
+        run: |
+          set -o pipefail
+          node scripts/build.mjs --source .build/src/zcode --out dist --runtime-host-dir runtime-host 2>&1 | tee /tmp/build-stable.log
+
+      - name: Generate bilingual stable release notes
+        run: node scripts/release-notes.mjs --out dist
+
+      - name: Privacy audit (dist metadata)
+        run: node scripts/verify-privacy.mjs --root dist
+
+      - name: Static verification
+        env:
+          VERSION: ${{ needs.plan_stable.outputs.stable_version }}
+          UPSTREAM_VERSION: ${{ needs.plan_stable.outputs.upstream_version }}
+          CHANNEL: stable
+          ZCODE_ALLOW_STABLE_MANUAL: "true"
+        run: |
+          set -euo pipefail
+          TGZ="dist/zcode-npm-${VERSION}.tgz"
+          node scripts/verify-static.mjs --tgz "$TGZ" --version "$VERSION" --upstream-version "$UPSTREAM_VERSION" --channel "$CHANNEL"
+          (cd dist && sha256sum -c sha256.txt)
+
+      - name: Upload stable release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stable-release-bundle
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  verify_runtime:
+    name: verify-stable-runtime (${{ matrix.platform }})
+    needs: [plan_stable, build]
+    if: needs.plan_stable.outputs.should_release == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x64-gnu
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64-gnu
+          - runner: macos-15
+            platform: darwin-arm64
+          - runner: macos-15-intel
+            platform: darwin-x64
+          - runner: windows-2025
+            platform: win32-x64-msvc
+          - runner: windows-11-arm
+            platform: win32-arm64-msvc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download stable release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: stable-release-bundle
+          path: bundle
+
+      - name: Verify extracted archive runtime
+        env:
+          VERSION: ${{ needs.plan_stable.outputs.stable_version }}
+          UPSTREAM_VERSION: ${{ needs.plan_stable.outputs.upstream_version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-runtime.mjs --tgz "bundle/zcode-npm-${VERSION}.tgz" --version "$VERSION" --upstream-version "$UPSTREAM_VERSION" --platform "$PLATFORM"
+
+      - name: Verify npm tarball installation
+        env:
+          VERSION: ${{ needs.plan_stable.outputs.stable_version }}
+          UPSTREAM_VERSION: ${{ needs.plan_stable.outputs.upstream_version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-npm-install.mjs --tgz "bundle/zcode-npm-${VERSION}.tgz" --version "$VERSION" --upstream-version "$UPSTREAM_VERSION" --platform "$PLATFORM"
+
+  verify_install:
+    name: verify-stable-install (${{ matrix.runner }})
+    needs: [plan_stable, build]
+    if: needs.plan_stable.outputs.should_release == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download stable release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: stable-release-bundle
+          path: bundle
+
+      - name: Verify install.sh end-to-end
+        env:
+          VERSION: ${{ needs.plan_stable.outputs.stable_version }}
+          UPSTREAM_VERSION: ${{ needs.plan_stable.outputs.upstream_version }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-install.mjs --dist bundle --version "$VERSION" --upstream-version "$UPSTREAM_VERSION"
+
+  publish_release:
+    name: publish-stable
+    needs: [plan_stable, build, verify_runtime, verify_install]
+    if: needs.plan_stable.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: stable-release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download stable release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: stable-release-bundle
+          path: bundle
+
+      - name: Create stable GitHub Release and verify assets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan_stable.outputs.stable_version }}
+          TAG: ${{ needs.plan_stable.outputs.stable_tag }}
+          UPSTREAM_VERSION: ${{ needs.plan_stable.outputs.upstream_version }}
+          CHANNEL: stable
+          ZCODE_MANUAL_STABLE_RELEASE: "true"
+          ZCODE_ALLOW_STABLE_MANUAL: "true"
+        run: |
+          set -euo pipefail
+          node scripts/publish-release.mjs --bundle bundle --version "$VERSION" --tag "$TAG" --channel "$CHANNEL" --upstream-version "$UPSTREAM_VERSION"
+
+  cleanup_artifacts:
+    name: cleanup-artifacts
+    needs: [plan_stable, prepare_runtime_host, build, verify_runtime, verify_install, publish_release]
+    if: always() && needs.plan_stable.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Delete temporary artifacts from this run
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PUBLISH_RESULT: ${{ needs.publish_release.result }}
+        with:
+          script: |
+            const artifacts = await github.paginate(
+              github.rest.actions.listWorkflowRunArtifacts,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: context.runId,
+                per_page: 100,
+              },
+            );
+            const preserveReleaseBundle = process.env.PUBLISH_RESULT !== "success";
+            for (const artifact of artifacts) {
+              if (preserveReleaseBundle && artifact.name === "stable-release-bundle") {
+                console.log(`保留 stable-release-bundle（正式版发布未成功，供失败取证）：${artifact.id}`);
+                continue;
+              }
+              await github.rest.actions.deleteArtifact({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                artifact_id: artifact.id,
+              });
+            }
+
+  report_failure:
+    name: report-stable-failure
+    needs: [plan_stable, prepare_runtime_host, build, verify_runtime, verify_install, publish_release]
+    if: always() && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - name: Open issue on stable release failure (deduplicated)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PRE_TAG: ${{ inputs.pre_tag }}
+          STABLE_TAG: ${{ needs.plan_stable.outputs.stable_tag }}
+          PLAN_RESULT: ${{ needs.plan_stable.result }}
+          RUNTIME_HOST_RESULT: ${{ needs.prepare_runtime_host.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          VERIFY_RUNTIME_RESULT: ${{ needs.verify_runtime.result }}
+          VERIFY_INSTALL_RESULT: ${{ needs.verify_install.result }}
+          PUBLISH_RESULT: ${{ needs.publish_release.result }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          TITLE="正式版发布流水线失败"
+          EXISTING="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number,createdAt --jq 'sort_by(.createdAt)[0].number // empty')"
+          {
+            if [ "$PUBLISH_RESULT" = "success" ]; then
+              echo "正式版已经发布，但后续流水线步骤失败；请检查 Release 与人工 npm 发布状态。"
+            else
+              echo "人工正式版发布流水线执行失败；正式版未完成发布。"
+            fi
+            echo
+            echo "- 运行编号：${RUN_NUMBER}"
+            echo "- 运行记录：${RUN_URL}"
+            echo "- 来源预览版：${PRE_TAG}"
+            echo "- 目标正式版：${STABLE_TAG}"
+            echo "- 计划结果：${PLAN_RESULT}"
+            echo "- runtime-host：${RUNTIME_HOST_RESULT}"
+            echo "- 构建：${BUILD_RESULT}"
+            echo "- 运行验收：${VERIFY_RUNTIME_RESULT}"
+            echo "- 安装器验收：${VERIFY_INSTALL_RESULT}"
+            echo "- 发布：${PUBLISH_RESULT}"
+          } > /tmp/stable-issue.md
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body-file /tmp/stable-issue.md
+            echo "已向现有正式版失败 Issue #${EXISTING} 追加记录。"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file /tmp/stable-issue.md
+          fi

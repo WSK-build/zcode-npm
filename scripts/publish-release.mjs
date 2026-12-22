@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// 仅发布 GitHub Release 预览版（不发布 npm 包），
-// 并在发布后立刻通过 GitHub API 真实下载资产、校验 sha256、解压并运行完整验收。
+// 发布 GitHub Release（不发布 npm 包），并在发布后立刻通过 GitHub API 真实下载资产、
+// 校验 sha256、解压并运行完整验收。
 //
 // 用法：node scripts/publish-release.mjs --bundle dist --version <构建版本> --tag vX.Y.Z[-pre.N]
 //         --channel pre|stable --upstream-version <上游版本>
+//
+// pre：自动流水线使用；stable：只允许人工触发且必须显式设置人工发布开关。
 
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -16,8 +18,13 @@ import { extractPackage, runRuntimeSuite } from "./lib/runtime-checks.mjs";
 const config = await loadConfig();
 const options = parseArgs(process.argv.slice(2));
 requireArgs(options, ["bundle", "version", "tag", "channel", "upstream-version"]);
-if (options.channel !== "pre") {
-  throw new Error("仅允许发布预览版（channel=pre）；正式版发布已禁用");
+const channel = String(options.channel);
+if (!["pre", "stable"].includes(channel)) throw new Error(`非法发布通道：${channel}`);
+if (channel === "stable" && process.env.ZCODE_MANUAL_STABLE_RELEASE !== "true") {
+  throw new Error("正式版只能由人工确认的 release-stable 工作流发布（缺少 ZCODE_MANUAL_STABLE_RELEASE=true）");
+}
+if (channel === "stable" && process.env.ZCODE_ALLOW_STABLE_MANUAL !== "true") {
+  throw new Error("正式版发布缺少人工稳定版开关（ZCODE_ALLOW_STABLE_MANUAL=true）");
 }
 
 const repository = process.env.GITHUB_REPOSITORY || config.repository;
@@ -30,7 +37,15 @@ const bundle = resolve(options.bundle);
 const tag = options.tag;
 const version = options.version;
 const upstreamVersion = options["upstream-version"];
-const prerelease = true;
+const prerelease = channel === "pre";
+const makeLatest = prerelease ? "false" : "true";
+if (tag !== `v${version}`) throw new Error(`tag 与 version 不一致：${tag} / ${version}`);
+if (channel === "stable" && (!/^\d+\.\d+\.\d+$/.test(version) || version !== upstreamVersion)) {
+  throw new Error(`正式版版本必须为上游稳定版本：${version} / ${upstreamVersion}`);
+}
+if (channel === "pre" && !/^\d+\.\d+\.\d+-[0-9A-Za-z.-]+$/.test(version)) {
+  throw new Error(`预览版版本格式非法：${version}`);
+}
 const tgzName = `${config.packageName}-${version}.tgz`;
 const assetNames = [tgzName, `zcode-src-${upstreamVersion}.tar.gz`, "sha256.txt", "install.sh", "latest.json"];
 
@@ -66,6 +81,17 @@ function contentType(name) {
 }
 
 for (const name of assetNames) await stat(join(bundle, name));
+const latestMetadata = JSON.parse(await readFile(join(bundle, "latest.json"), "utf8"));
+if (
+  latestMetadata.name !== config.packageName ||
+  latestMetadata.version !== version ||
+  latestMetadata.channel !== channel ||
+  latestMetadata.prerelease !== (channel === "pre") ||
+  latestMetadata.tag !== tag ||
+  latestMetadata.upstreamVersion !== upstreamVersion
+) {
+  throw new Error("发布包 latest.json 与请求的版本/通道不一致，拒绝发布");
+}
 const body = await readFile(join(bundle, "release-notes.md"), "utf8");
 
 // 1) 创建或更新 Release
@@ -74,6 +100,9 @@ const existingResponse = await fetch(`${apiBase}/repos/${repository}/releases/ta
   headers: authHeaders,
 });
 if (existingResponse.status === 200) {
+  if (channel === "stable") {
+    throw new Error(`正式 Release ${tag} 已存在；正式版禁止覆盖或重发`);
+  }
   release = await existingResponse.json();
   console.log(`[publish] 更新已有 Release ${tag}（id=${release.id}）`);
   release = await api(`/repos/${repository}/releases/${release.id}`, {
@@ -82,10 +111,23 @@ if (existingResponse.status === 200) {
       name: tag,
       body,
       prerelease,
-      make_latest: "false",
+      make_latest: makeLatest,
     },
   });
 } else if (existingResponse.status === 404) {
+  if (channel === "stable") {
+    // 防止正式 Release 创建前 tag 已被其他流程占用后附加到错误提交。
+    const existingTag = await fetch(
+      `${apiBase}/repos/${repository}/git/ref/tags/${encodeURIComponent(tag)}`,
+      { headers: authHeaders },
+    );
+    if (existingTag.status === 200) {
+      throw new Error(`正式 tag ${tag} 已存在但 Release 不存在；拒绝继续`);
+    }
+    if (existingTag.status !== 404) {
+      throw new Error(`检查正式 tag ${tag} 失败：HTTP ${existingTag.status} ${(await existingTag.text()).slice(0, 300)}`);
+    }
+  }
   console.log(`[publish] 创建 Release ${tag}`);
   release = await api(`/repos/${repository}/releases`, {
     method: "POST",
@@ -96,7 +138,7 @@ if (existingResponse.status === 200) {
       body,
       draft: false,
       prerelease,
-      make_latest: "false",
+      make_latest: makeLatest,
     },
   });
 } else {

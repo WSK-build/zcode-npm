@@ -4,10 +4,11 @@
 //
 // 用法：node scripts/apply-patches.mjs --source .build/src/zcode [--patches patches/upstream] [--manifest .build/patches.json]
 
-import { readdir, writeFile, mkdir } from "node:fs/promises";
+import { writeFile, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
-import { parseArgs, repoRoot, requireArgs, run, sha256File } from "./lib/common.mjs";
+import { parseArgs, repoRoot, requireArgs, run } from "./lib/common.mjs";
+import { readPatchManifest } from "./lib/patch-manifest.mjs";
 
 const options = parseArgs(process.argv.slice(2), {
   source: ".build/src/zcode",
@@ -20,18 +21,13 @@ const sourceRoot = resolve(repoRoot, options.source);
 const patchesDir = resolve(repoRoot, options.patches);
 const manifestPath = resolve(repoRoot, options.manifest);
 
-const entries = (await readdir(patchesDir, { withFileTypes: true }))
-  .filter((entry) => entry.isFile() && entry.name.endsWith(".patch"))
-  .map((entry) => entry.name)
-  .sort();
-if (entries.length === 0) throw new Error(`补丁目录为空或不存在：${patchesDir}`);
+const applied = await readPatchManifest(patchesDir);
 
 // 源码解压在仓库的 .build/ 下（被 .gitignore 忽略）；普通 git apply 会静默跳过被忽略路径。
 // 设置 GIT_CEILING_DIRECTORIES 阻止向上发现宿主仓库，让 git apply 按纯文件树应用并严格校验。
 const applyEnv = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(sourceRoot) };
 
-const applied = [];
-for (const name of entries) {
+for (const { name } of applied) {
   const patchPath = join(patchesDir, name);
   console.log(`[patches] check ${name}`);
   run("git", ["apply", "--check", "--ignore-whitespace", "--whitespace=nowarn", patchPath], { cwd: sourceRoot, env: applyEnv });
@@ -42,7 +38,6 @@ for (const name of entries) {
     cwd: sourceRoot,
     env: applyEnv,
   });
-  applied.push({ name, sha256: await sha256File(patchPath) });
 }
 
 await mkdir(dirname(manifestPath), { recursive: true });

@@ -124,7 +124,12 @@ try {
   if (options.channel) {
     assert(pkg.zcodeRelease?.channel === options.channel, `package.json zcodeRelease.channel=${options.channel}`, errors);
   }
-  if (config.release?.previewOnly === true) {
+  const manualStableBuild =
+    options.channel === "stable" && process.env.ZCODE_ALLOW_STABLE_MANUAL === "true";
+  if (manualStableBuild) {
+    assert(pkg.zcodeRelease?.channel === "stable", "人工正式版构建的包通道必须是 stable", errors);
+    assert(/^\d+\.\d+\.\d+$/.test(pkg.version ?? ""), "人工正式版构建的版本号必须是 X.Y.Z", errors);
+  } else if (config.release?.previewOnly === true) {
     const preSuffix = String(config.release?.preSuffix || "pre").trim() || "pre";
     assert(pkg.zcodeRelease?.channel === "pre", "previewOnly 模式下包通道必须是 pre", errors);
     assert(

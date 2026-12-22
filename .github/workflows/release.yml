@@ -2,11 +2,12 @@ name: release-preview
 
 # 跟随上游 zai-org/ZCode main 构建 ZCode 命令行版，仅发布 GitHub Release 预览版：
 #   - 默认/自动使用 pre 通道：<上游版本>-pre.<N>，GitHub Release 勾选 prerelease，不做 latest。
-#   - stable 通道在 release.config.json 的 allowStable=false 下会被 plan.mjs 拒绝。
+#   - stable 通道在 release.config.json 的 allowStable=false 下会被 plan.mjs 拒绝；
+#     正式版只允许人工触发的 release-stable.yml 从已验收的 pre 重新构建。
 #   - 不发布 npm 包；流水线不包含 npm publish 步骤，也不读取 NPM_TOKEN。
 # 流程：plan → 构建 Windows runtime host → 构建/打补丁/打包 + 静态验收
 #       → 六平台真实运行验收（协议会话 + UI 项目创建/对话 + Windows CP936 TUI）
-#       → GitHub Release 发布与下载回验 → 自动清理 artifact。
+#       → GitHub Release 发布与下载回验 → 人工检查通知 Issue → 自动清理 artifact。
 
 on:
   schedule:
@@ -15,9 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: "发布通道（当前仅 pre 可用；stable 已被配置禁用）"
+        description: "自动发布通道（仅 pre；正式版走 release-stable）"
         type: choice
-        options: [pre, stable]
+        options: [pre]
         default: pre
       force:
         description: "pre：同一上游 commit 再生成下一个候选编号"
@@ -309,7 +310,7 @@ jobs:
   publish_release:
     name: publish-release
     needs: [plan, build, verify_runtime, verify_install]
-    if: needs.plan.outputs.should_build == 'true'
+    if: needs.plan.outputs.should_build == 'true' && needs.plan.outputs.channel == 'pre' && needs.plan.outputs.prerelease == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -344,9 +345,58 @@ jobs:
           set -euo pipefail
           node scripts/publish-release.mjs --bundle bundle --version "$VERSION" --tag "$TAG" --channel "$CHANNEL" --upstream-version "$UPSTREAM_VERSION"
 
+  announce_pre_release:
+    name: announce-pre-release
+    needs: [plan, publish_release]
+    if: needs.publish_release.result == 'success' && needs.plan.outputs.channel == 'pre'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - name: Comment or open the rolling preview notice
+        # 通知失败不能把已经成功发布的预览版误报成发布失败；错误仍会在 job 日志/annotation 中可见。
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          UPSTREAM_VERSION: ${{ needs.plan.outputs.upstream_version }}
+          UPSTREAM_COMMIT: ${{ needs.plan.outputs.upstream_commit }}
+        run: |
+          set -euo pipefail
+          TITLE="自动预览版已生成"
+          EXISTING="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number,createdAt --jq 'sort_by(.createdAt)[0].number // empty')"
+          {
+            echo "### 自动预览版：${TAG}"
+            echo
+            echo "- 包版本：\`${VERSION}\`"
+            echo "- 上游版本：\`${UPSTREAM_VERSION}\`"
+            echo "- 上游提交：\`${UPSTREAM_COMMIT}\`"
+            echo "- 运行记录：${RUN_URL}"
+            echo
+            echo "自动流水线已完成全部平台验收并生成 GitHub Pre-release；这**不是**正式版，也未发布到 npm。"
+            echo
+            echo "### 人工晋级前检查"
+            echo
+            echo "- [ ] 核对上游变更与源码补丁集"
+            echo "- [ ] 对照 \`docs/cli-web-vs-desktop.md\` 检查 CLI Web 能力边界是否发生变化"
+            echo "- [ ] 本地运行 TUI 与 \`zcode --web\`，重点检查 Windows 控制台、项目创建、会话链路"
+            echo "- [ ] 检查 Release 资产、sha256 和隐私审计结果"
+            echo "- [ ] 确认无误后手工触发 \`release-stable\`，输入来源 pre tag"
+            echo "- [ ] npm registry 发布不在任何自动流水线中，需维护者最后单独人工执行"
+          } > /tmp/pre-release-issue.md
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body-file /tmp/pre-release-issue.md
+            echo "已向现有预览通知 Issue #${EXISTING} 追加通知。"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file /tmp/pre-release-issue.md
+          fi
+
   report_failure:
     name: report-failure
-    needs: [plan, prepare_runtime_host, build, verify_runtime, verify_install, publish_release]
+    needs: [plan, prepare_runtime_host, build, verify_runtime, verify_install, publish_release, announce_pre_release]
     if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-24.04
     permissions:
@@ -363,6 +413,7 @@ jobs:
           VERIFY_RUNTIME_RESULT: ${{ needs.verify_runtime.result }}
           VERIFY_INSTALL_RESULT: ${{ needs.verify_install.result }}
           PUBLISH_RESULT: ${{ needs.publish_release.result }}
+          ANNOUNCE_RESULT: ${{ needs.announce_pre_release.result }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
           SKIP_REASON: ${{ needs.plan.outputs.skip_reason }}
@@ -370,13 +421,13 @@ jobs:
         run: |
           set -euo pipefail
           TITLE="发布流水线失败"
-          EXISTING="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq 'length')"
-          if [ "$EXISTING" != "0" ]; then
-            echo "已存在相同标题的 open issue，跳过重复创建。"
-            exit 0
-          fi
+          EXISTING="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number,createdAt --jq 'sort_by(.createdAt)[0].number // empty')"
           {
-            echo "预览发布流水线执行失败，已阻止 Release 发布。"
+            if [ "$PUBLISH_RESULT" = "success" ]; then
+              echo "预览发布已经完成，但后续流水线步骤失败；请检查 Release 与通知状态。"
+            else
+              echo "预览发布流水线执行失败；Release 未完成发布，请检查失败步骤。"
+            fi
             echo
             echo "- 运行编号：${RUN_NUMBER}"
             echo "- 运行记录：${RUN_URL}"
@@ -386,22 +437,30 @@ jobs:
             echo "- 运行验收：${VERIFY_RUNTIME_RESULT}"
             echo "- 安装器验收：${VERIFY_INSTALL_RESULT}"
             echo "- 发布：${PUBLISH_RESULT}"
+            echo "- 预览通知：${ANNOUNCE_RESULT}"
             echo "- 通道：${CHANNEL}"
             echo "- 目标版本：${VERSION}"
             echo "- 跳过原因：${SKIP_REASON}"
           } > /tmp/issue.md
-          gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file /tmp/issue.md
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body-file /tmp/issue.md
+            echo "已向现有失败汇总 Issue #${EXISTING} 追加记录。"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file /tmp/issue.md
+          fi
 
   cleanup_artifacts:
     name: cleanup-artifacts
     needs: [plan, prepare_runtime_host, build, verify_runtime, verify_install, publish_release]
-    if: always() && needs.plan.outputs.should_build == 'true' && (needs.prepare_runtime_host.result == 'success' || needs.build.result == 'success')
+    if: always() && needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-24.04
     permissions:
       actions: write
     steps:
       - name: Delete temporary artifacts from this run
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PUBLISH_RESULT: ${{ needs.publish_release.result }}
         with:
           script: |
             const artifacts = await github.paginate(
@@ -413,7 +472,12 @@ jobs:
                 per_page: 100,
               },
             );
+            const preserveReleaseBundle = process.env.PUBLISH_RESULT !== "success";
             for (const artifact of artifacts) {
+              if (preserveReleaseBundle && artifact.name === "release-bundle") {
+                console.log(`保留 release-bundle（发布未成功，供失败取证）：${artifact.id}`);
+                continue;
+              }
               await github.rest.actions.deleteArtifact({
                 owner: context.repo.owner,
                 repo: context.repo.repo,

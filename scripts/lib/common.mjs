@@ -128,6 +128,7 @@ export async function listReleases({ repository, token, apiUrl }) {
     ...(token ? { authorization: `Bearer ${token}` } : {}),
   };
   const releases = [];
+  let complete = false;
   for (let page = 1; page <= 10; page += 1) {
     const response = await fetch(`${base}/repos/${repository}/releases?per_page=100&page=${page}`, {
       headers,
@@ -138,7 +139,13 @@ export async function listReleases({ repository, token, apiUrl }) {
     }
     const pageItems = await response.json();
     releases.push(...pageItems);
-    if (pageItems.length < 100) break;
+    if (pageItems.length < 100) {
+      complete = true;
+      break;
+    }
+  }
+  if (!complete) {
+    throw new Error("GitHub Release 数量超过分页上限（1000），拒绝在看不到全部历史时继续计算版本号");
   }
   return releases.filter((release) => !release.draft);
 }
