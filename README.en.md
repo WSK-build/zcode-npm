@@ -40,7 +40,7 @@ npm i -g ./zcode-npm-<version>.tgz
 ## Release policy
 
 - Automated runs only build and publish **GitHub Release pre-releases** (`<upstream version>-pre.<N>`).
-- Stable releases and npm registry publishing are never automatic. A stable release must be rebuilt and verified from a human-approved pre-release with the same upstream commit and source-patch set; npm publishing remains a separate manual maintainer step.
+- Stable releases and npm registry publishing are never automatic. A stable release must be rebuilt and verified from a human-approved pre-release with the same upstream commit and source-patch set; npm publishing is only available through the separate manually triggered `publish-npm.yml` workflow.
 - Automated workflows never produce stable releases or npm registry packages; install from a pre-release Release asset for normal use.
 - Windows packages include `zcode-runtime-host.exe` (x64 and arm64) and automatically switch Chinese consoles to UTF-8.
 - The Web UI supports both working outside a project and creating projects; source patches under `patches/upstream/` are applied during builds. See [RELEASING.md](RELEASING.md).

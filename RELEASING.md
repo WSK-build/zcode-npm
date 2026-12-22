@@ -9,7 +9,7 @@
 - **自动流水线禁止 npm 发布**：流水线中不存在 `npm publish` 步骤，也不读取 `NPM_TOKEN`。
 - 正式版只能由人工触发的 `release-stable.yml` 从已验收的 pre Release 晋升；该工作流会重新构建、重新跑完整验收，不会把 pre 资产改名转存。
 - `release.config.json` 的 `previewOnly/allowStable` 保持安全默认值；`release-stable.yml` 不修改配置，只通过工作流内显式人工开关构建正式版。
-- npm registry 发布仍未自动化；稳定版 GitHub Release 验证通过后，由维护者在可信环境单独人工执行。
+- npm registry 发布不会自动执行；稳定版 GitHub Release 验证通过后，只能通过独立的 `publish-npm.yml` 人工触发，并使用受保护的 npm-publish Environment。
 - CLI Web 与官方桌面版的功能差异见 [docs/cli-web-vs-desktop.md](docs/cli-web-vs-desktop.md)。这些是上游产品分层，不是本仓库补丁要补齐的目标。
 
 ## 通道
@@ -56,22 +56,33 @@
 
 ## npm 发布（人工，最后一步）
 
-npm registry 发布不在 release.yml / release-stable.yml 内，也没有自动读取 `NPM_TOKEN` 的步骤。
+npm registry 发布不在 `release.yml` / `release-stable.yml` 内，也不会在正式 Release 发布时自动触发。它由独立的 `publish-npm.yml` 人工触发。
 
-正式 GitHub Release 完成并验证后，维护者在一台可信机器上单独执行：
+### 一次性配置
 
-```bash
-# 1) 从正式 Release 下载包并核对 assets 中的 sha256
-# 2) 本地安装/运行一次
-npm install -g ./zcode-npm-<版本>.tgz
-zcode --version
+在 GitHub 仓库设置中创建 `npm-publish` Environment：
 
-# 3) 先 dry-run，确认包名、版本不是预发布、文件清单正确
-npm publish ./zcode-npm-<版本>.tgz --dry-run
+- 配置 required reviewers，让真正执行 npm 发布前必须人工批准；
+- 在 Environment Secrets 中配置 `NPM_TOKEN`；
+- token 使用只具备目标包发布权限的 npm granular token，不要把 token 写进仓库或普通 repository secret；
+- 确认 `zcode-npm` 包名已由对应 npm 账号或组织持有。
 
-# 4) 使用有权限的 npm 账号/2FA 正式发布
-npm publish ./zcode-npm-<版本>.tgz
-```
+### 每次发布
+
+正式 GitHub Release（`prerelease=false`）完成后：
+
+1. 在 Actions 手动运行 `publish-npm.yml`；
+2. 输入 `stable_tag`，例如 `v4.2.0`；
+3. 输入确认词 `PUBLISH_TO_NPM`；
+4. 在 `npm-publish` Environment 的 required reviewers 中批准；
+5. 工作流会：
+   - 从正式 GitHub Release 下载 tarball、`latest.json` 和 `sha256.txt`；
+   - 校验 Release 是正式版、资产 digest、`sha256.txt`、包结构和版本；
+   - 在 Linux 上重新运行下载包；
+   - 先执行 `npm publish --dry-run`；
+   - 再使用 Environment Secret `NPM_TOKEN` 执行 `npm publish --tag latest`。
+
+整个过程不需要在本地执行 npm login 或 npm publish。
 
 禁止把 `<上游版本>-pre.<N>` 直接作为 npm 正式版本发布。若 npm 发布后发现问题，优先使用 `npm deprecate` 说明问题并发布修复版本，不要依赖覆盖已发布版本。
 

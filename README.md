@@ -40,7 +40,7 @@ npm i -g ./zcode-npm-<版本>.tgz
 ## 发布说明
 
 - **自动流水线只构建和发布 GitHub Release 预览版**（`<上游版本>-pre.<N>`）。
-- 正式版和 npm registry 发布不会由定时任务自动执行；正式版只能从人工确认并重新构建/验收的预览版晋升，npm 发布仍需维护者单独人工执行。
+- 正式版和 npm registry 发布不会由定时任务自动执行；正式版只能从人工确认并重新构建/验收的预览版晋升，npm 发布只能通过独立的 `publish-npm.yml` 人工触发。
 - 自动流水线不会产生正式版或 npm registry 包；日常安装请使用 Release 预览版资产。
 - Windows 包内已包含 `zcode-runtime-host.exe`（x64 与 arm64）并自动处理中文控制台 UTF-8 代码页。
 - Web 端支持“不在项目中工作”与创建项目；构建时会应用 `patches/upstream/` 下的源码补丁，详见 [RELEASING.md](RELEASING.md)。

@@ -1,0 +1,156 @@
+name: publish-npm
+
+# 人工 npm registry 发布：只允许在正式 GitHub Release 完成后手动触发。
+#   - 不从 schedule / push / release.published 自动触发，不接在 release-stable 后面自动执行。
+#   - 只接受正式版 tag（vX.Y.Z），拒绝 pre-release。
+#   - 从正式 Release 下载 tarball，重新校验 Release digest、sha256、包结构后先 dry-run。
+#   - npm token 只从 npm-publish Environment Secret 读取；该 Environment 应配置 required reviewers。
+#   - 本工作流是唯一会执行 npm publish 的路径。
+
+on:
+  workflow_dispatch:
+    inputs:
+      stable_tag:
+        description: "正式版 tag，例如 v4.2.0"
+        required: true
+        type: string
+      confirmation:
+        description: "输入 PUBLISH_TO_NPM 确认人工发布到 npm registry"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NODE_VERSION: "24.14.0"
+
+jobs:
+  validate:
+    name: validate-stable-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Validate manual input
+        env:
+          STABLE_TAG: ${{ inputs.stable_tag }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$STABLE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "stable_tag 必须是正式版 tag，例如 v4.2.0；拒绝 pre-release。"
+            exit 1
+          fi
+          if [ "$CONFIRMATION" != "PUBLISH_TO_NPM" ]; then
+            echo "确认词不匹配；必须输入 PUBLISH_TO_NPM。"
+            exit 1
+          fi
+
+      - name: Verify GitHub Release is stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_TAG: ${{ inputs.stable_tag }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${STABLE_TAG}" > /tmp/stable-release.json
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const release = JSON.parse(fs.readFileSync("/tmp/stable-release.json", "utf8"));
+          if (release.tag_name !== process.env.STABLE_TAG) throw new Error("Release tag 不一致");
+          if (release.draft === true) throw new Error("Release 仍是 draft");
+          if (release.prerelease !== false) throw new Error("Release 不是正式版，拒绝 npm 发布");
+          console.log(`[npm-release] 正式 Release 校验通过：${release.tag_name}`);
+          EOF
+
+  publish:
+    name: publish-to-npm
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: npm-publish
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download stable release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_TAG: ${{ inputs.stable_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p bundle
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${STABLE_TAG}" > release.json
+          gh release download "$STABLE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir bundle \
+            --pattern "zcode-npm-*.tgz" \
+            --pattern "latest.json" \
+            --pattern "sha256.txt" \
+            --clobber
+
+      - name: Verify release assets and package metadata
+        env:
+          STABLE_TAG: ${{ inputs.stable_tag }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-npm-release.mjs --release-json release.json --bundle bundle --tag "$STABLE_TAG"
+          VERSION="${STABLE_TAG#v}"
+          UPSTREAM_VERSION="$(node -e "const fs=require('node:fs');process.stdout.write(JSON.parse(fs.readFileSync('bundle/latest.json','utf8')).upstreamVersion)")"
+          ZCODE_ALLOW_STABLE_MANUAL=true node scripts/verify-static.mjs \
+            --tgz "bundle/zcode-npm-${VERSION}.tgz" \
+            --version "$VERSION" \
+            --upstream-version "$UPSTREAM_VERSION" \
+            --channel stable
+
+      - name: Run downloaded tarball once on Linux
+        env:
+          STABLE_TAG: ${{ inputs.stable_tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${STABLE_TAG#v}"
+          UPSTREAM_VERSION="$(node -e "const fs=require('node:fs');process.stdout.write(JSON.parse(fs.readFileSync('bundle/latest.json','utf8')).upstreamVersion)")"
+          node scripts/verify-runtime.mjs \
+            --tgz "bundle/zcode-npm-${VERSION}.tgz" \
+            --version "$VERSION" \
+            --upstream-version "$UPSTREAM_VERSION" \
+            --platform linux-x64-gnu
+
+      - name: Configure npm auth and publish
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          STABLE_TAG: ${{ inputs.stable_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NPM_TOKEN:-}" ]; then
+            echo "npm-publish Environment 未配置 NPM_TOKEN secret。"
+            exit 1
+          fi
+          VERSION="${STABLE_TAG#v}"
+          mkdir -p "$RUNNER_TEMP/npm"
+          printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$RUNNER_TEMP/npm/.npmrc"
+          chmod 600 "$RUNNER_TEMP/npm/.npmrc"
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npm/.npmrc"
+          export NPM_CONFIG_REGISTRY="https://registry.npmjs.org/"
+          npm whoami
+          npm publish "bundle/zcode-npm-${VERSION}.tgz" --tag latest --access public --dry-run
+          npm publish "bundle/zcode-npm-${VERSION}.tgz" --tag latest --access public
