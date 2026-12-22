@@ -233,7 +233,8 @@ jobs:
             platform: linux-x64-gnu
           - runner: ubuntu-24.04-arm
             platform: linux-arm64-gnu
-          - runner: macos-26
+          # macos-15 是标准 arm64 池；macos-26 新池排队 15 分钟无 runner 会被取消。
+          - runner: macos-15
             platform: darwin-arm64
           - runner: macos-15-intel
             platform: darwin-x64
